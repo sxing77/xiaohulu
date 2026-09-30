@@ -1,0 +1,38 @@
+{
+  "name": "xiaohulu",
+  "version": "0.1.0",
+  "private": true,
+  "description": "小葫芦 — 桌面上随叫随到的个人助手。双击 Ctrl，它出现在光标旁边。模型当大脑，能力当工具。",
+  "type": "module",
+  "main": "dist/main/index.cjs",
+  "keywords": [
+    "desktop-assistant",
+    "electron",
+    "llm",
+    "agent",
+    "tool-calling",
+    "windows"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "start": "node scripts/build.mjs && electron .",
+    "serve": "node scripts/start.mjs",
+    "status": "node scripts/status.mjs",
+    "setup-model": "node scripts/setup-model.mjs",
+    "test": "node scripts/test-all.mjs",
+    "test:all": "node scripts/test-all.mjs --with-model",
+    "typecheck": "tsc --noEmit",
+    "icon": "node scripts/make-icon.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "electron": "^33.2.1",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,0 +1,35 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;padding:26px;background:#f7f6f3;font:13px/1.6 'Segoe UI','Microsoft YaHei UI',sans-serif;color:#15140f}
+.row{display:flex;gap:20px;align-items:flex-end;margin-bottom:22px}
+.c{text-align:center}
+.c img{display:block;image-rendering:auto}
+.l{font-size:11px;color:#8f8a80;margin-top:7px;font-variant-numeric:tabular-nums}
+.box{background:#fff;border:1px solid #e7e5e0;border-radius:12px;padding:14px;display:grid;place-items:center}
+.dark{background:#1a1a1e;border-color:#333}
+.taskbar{background:#1f1f23;border-radius:10px;padding:8px 16px;display:flex;gap:14px;align-items:center}
+h2{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:#5a564e;margin:24px 0 12px}
+</style></head><body>
+<h2>各尺寸（实际像素）</h2>
+<div class="row" id="sizes"></div>
+
+<h2>放到 16px + 放大 4 倍看细节</h2>
+<div class="row" id="zoom"></div>
+
+<h2>模拟 Windows 深色任务栏</h2>
+<div class="taskbar" id="bar"></div>
+<script>
+const SIZES=[64,48,32,24,16];
+document.getElementById('sizes').innerHTML = SIZES.map(s=>
+  `<div class="c"><div class="box"><img src="xiaohulu-${s}.png" width="${s}" height="${s}"></div><div class="l">${s}px</div></div>`
+).join('');
+document.getElementById('zoom').innerHTML =
+  `<div class="c"><div class="box"><img src="xiaohulu-16.png" width="16" height="16"></div><div class="l">16px 原始</div></div>`+
+  `<div class="c"><div class="box"><img src="xiaohulu-16.png" width="64" height="64" style="image-rendering:pixelated"></div><div class="l">16px 放大 4×（像素级）</div></div>`+
+  `<div class="c"><div class="box"><img src="xiaohulu-24.png" width="96" height="96" style="image-rendering:pixelated"></div><div class="l">24px 放大 4×</div></div>`+
+  `<div class="c"><div class="box"><img src="xiaohulu-32.png" width="128" height="128" style="image-rendering:pixelated"></div><div class="l">32px 放大 4×</div></div>`;
+document.getElementById('bar').innerHTML =
+  [32,24,16].map(s=>`<img src="xiaohulu-${s}.png" width="${s}" height="${s}">`).join('')+
+  `<span style="color:#8a8a92;font-size:11px;margin-left:8px">← 32 / 24 / 16 在深色任务栏上</span>`;
+</script>
+</body></html>
