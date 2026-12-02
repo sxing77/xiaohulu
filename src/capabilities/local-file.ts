@@ -12,6 +12,7 @@
  */
 
 import type { Capability, CapabilityInvocation, CapabilityResult, Evidence } from '../kernel/contract.js';
+import { CapabilityPermission } from '../kernel/contract.js';
 import {
   searchFiles,
   everythingRunning,
@@ -224,6 +225,13 @@ export const localFileCapability: Capability = {
   description:
     '搜索本机文件（基于 Everything 索引，毫秒级全盘搜索），可按名称、路径、扩展名、修改时间检索；' +
     '也能打开文件或用资源管理器定位到它。适合「找一下 XX 文件」「我上周改过的 ts」「D 盘的视频」这类需求。',
+  /**
+   * 搜索只读文件系统（Everything 的索引查询），但 action=open/reveal
+   * 会让宿主真的去打开文件或弹资源管理器 —— 那是写不了东西的「启动」动作，
+   * 界面上会看到窗口弹出来，属 FileRead 档够用的范围。
+   * 一旦这个能力将来加上删除/改名，这里必须跟着升到 FileAccess。
+   */
+  permissions: CapabilityPermission.FileRead,
   routing: {
     examples: [
       '找一下那个文件', '搜索本地文件', '我上周改过的文件', 'D 盘有什么视频',

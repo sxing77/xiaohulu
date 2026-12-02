@@ -1,6 +1,11 @@
 # 依赖与构建产物
 node_modules/
+ui/node_modules/
 dist/
+ui/dist/
+src-tauri/target/
+src-tauri/gen/
+release-portable/
 *.tsbuildinfo
 
 # 测试临时目录（跑测试时生成）

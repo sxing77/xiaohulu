@@ -16,20 +16,66 @@
  */
 
 import type {
+  AskFn,
   Capability,
   CapabilityHost,
   CapabilityResult,
+  ConsentFn,
   Evidence,
   KernelResponse,
 } from './contract.js';
-import { CONFIDENCE_REVIEW_THRESHOLD } from './contract.js';
+import {
+  askConsent,
+  BypassApproval,
+  CONFIDENCE_REVIEW_THRESHOLD,
+  deniedResult,
+  describePermissions,
+} from './contract.js';
 import type { CapabilityRegistry } from './registry.js';
 import type { ChatMessage, LLMClient, ToolSpec } from './llm.js';
 import type { MemoryStore } from './memory.js';
 import { TRACK_LABEL } from './memory.js';
+import type { SkillStore } from './skills.js';
+import type { ProfileStore } from './profile.js';
 
 /** 单次请求最多几轮工具调用 —— 防止模型绕圈。 */
 const MAX_TOOL_ROUNDS = 6;
+
+/** 流式执行过程中的实时事件 —— 驱动灵动岛状态播报与活卡片/工作台逐字流式输出。 */
+export type AgentStreamEvent =
+  | { type: 'status'; message: string }
+  | { type: 'tool_start'; toolId: string; toolName: string; message: string }
+  | { type: 'tool_done'; toolId: string; toolName: string; data?: unknown }
+  | { type: 'delta'; text: string }
+  | { type: 'done'; response: KernelResponse };
+
+function describeToolAction(capId: string, capName: string, params: Record<string, unknown>): string {
+  if (capId === 'weather') {
+    const city = params.city ? String(params.city) : '当前城市';
+    return `正在查 ${city} 天气与空气质量…`;
+  }
+  if (capId === 'news') {
+    return '正在聚合全网热榜与最新新闻…';
+  }
+  if (capId.includes('dsh_search') || capId === 'web-search') {
+    const q = params.query ? String(params.query).slice(0, 18) : '';
+    return q ? `正在搜索「${q}」…` : '正在全网搜索…';
+  }
+  if (capId.includes('dsh_fetch')) {
+    return '正在抓取网页正文…';
+  }
+  if (capId === 'local-file') {
+    return '正在检索本地文件…';
+  }
+  if (capId === 'lbm-search') {
+    const q = params.query ? String(params.query).slice(0, 16) : '';
+    return q ? `正在检索 LBM 记忆「${q}」…` : '正在检索 LBM 外挂记忆…';
+  }
+  if (capId === 'memory') {
+    return '正在翻查记忆…';
+  }
+  return `正在执行 ${capName}…`;
+}
 
 /**
  * 降级计划的一项 —— 一个可用的「端点 + 模型」组合。
@@ -46,10 +92,57 @@ export interface ModelPlanEntry {
   timeoutMs?: number;
 }
 
+/**
+ * 「它想干什么」—— 确认卡片标题下面那句人话。
+ *
+ * 卡片上必须能看出**这次具体要做什么**，而不是「网页搜索/想联网」。
+ * 「联网」是权限（它凭什么），「搜索「杭州天气」」才是动作（它要做什么）。
+ * 用户答的是后者，所以后者必须在前。
+ */
+function buildActionLabel(cap: Capability<any, any>, params: Record<string, unknown>): string {
+  const entries = Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '');
+
+  if (entries.length === 0) return `执行「${cap.name}」`;
+
+  // 参数值可能很长（一段命令、一个路径），截断是必要的 ——
+  // 卡片只有那么宽，塞不下就变成一团糊
+  const brief = entries
+    .map(([k, v]) => {
+      const s = String(v);
+      return `${k}=${s.length > 60 ? s.slice(0, 57) + '…' : s}`;
+    })
+    .join(', ');
+
+  return `用「${cap.name}」处理：${brief}`;
+}
+
+/**
+ * 卡片上那块等宽小字 —— 真正要被处理的内容原文。
+ *
+ * 为什么值得单独显示、而不是只写在 action 里：
+ * 这一块是用户唯一能"亲眼看见"要发生什么的地方。
+ * 将来加了终端命令、文件删除，用户就是靠这一块发现「它要删的是哪个路径」。
+ * 所以它必须是**原文**，不加任何概括。
+ */
+function buildActionDetail(cap: Capability<any, any>, params: Record<string, unknown>): string {
+  const entries = Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '');
+  if (entries.length === 0) return '';
+
+  // 只有一个参数时直接显示它的原文（最常见：一句话、一个路径）
+  if (entries.length === 1) {
+    const s = String(entries[0]?.[1] ?? '');
+    return s.length > 300 ? s.slice(0, 297) + '…' : s;
+  }
+
+  return entries.map(([k, v]) => `${k}: ${v}`).join('\n');
+}
+
 export interface AgentDeps {
   registry: CapabilityRegistry;
   llm: LLMClient | null;
   memory: MemoryStore;
+  skills?: SkillStore;
+  profile?: ProfileStore;
   /**
    * 模型降级计划 —— 按顺序尝试的「端点+模型」列表。
    * 不传则退化为「同端点换模型名」的旧行为。
@@ -57,6 +150,27 @@ export interface AgentDeps {
   modelPlan?: ModelPlanEntry[];
   /** 宿主能力（打开浏览器看详报），透传给能力 */
   host?: CapabilityHost;
+  /**
+   * 确认闸口 —— 权限超过 BypassApproval 的能力执行前要过这一道。
+   *
+   * 为什么放在 AgentDeps 而不是塞进 CapabilityHost：
+   * host 是「能力能请求宿主做什么」（打开浏览器、读剪贴板），
+   * consent 是「用户准不准这件事发生」。前者是能力主动索取，
+   * 后者是内核施加的约束 —— 混在一起，将来会有人以为不传 host
+   * 就等于不用确认。两者缺省行为也刻意相反：没 host 就降级为纯文字，
+   * 没 consent 就直接不放行。
+   */
+  consent?: ConsentFn;
+  /**
+   * 反问通道 —— 透传给能力，让它们能在信息不足时问用户。
+   *
+   * 与 consent 并列但**不是同一件事**，别合并：
+   * consent 是内核在能力执行**前**施加的关卡（准不准做），
+   * ask 是能力在自身执行**中**发起的一次往返（我需要知道一件事）。
+   * 缺省行为也不同：没 consent 一律拒绝；没 ask 则如实返回「问不到」，
+   * 由能力自己决定是降级还是放弃 —— 内核不替它猜。
+   */
+  ask?: AskFn;
 }
 
 /** 把能力描述成模型能看懂的工具。 */
@@ -72,12 +186,25 @@ function capabilityToTool(cap: Capability<any, any>): ToolSpec {
     if (p.required) required.push(p.name);
   }
 
+  /**
+   * 把权限要求写进工具描述 —— 这不是给用户看的，是给模型看的。
+   *
+   * 为什么值得占这几行提示词：模型在决定「要不要调这个工具」时，
+   * 如果不知道「调了会弹一个确认框」，它就会在用户只是随口一问时
+   * 顺手调一个需要授权的工具，然后用户看到一个莫名其妙的询问。
+   * 提前告知，模型会倾向先用不需要授权的手段把话说清楚。
+   */
+  const need = cap.permissions ?? 0;
+  const permNote =
+    need > BypassApproval ? `【需要用户确认：${describePermissions(need).join('、')}】` : '';
+
   return {
     type: 'function',
     function: {
       name: cap.id.replace(/[^a-zA-Z0-9_]/g, '_'),
       description:
         `${cap.description}。` +
+        (permNote ? permNote : '') +
         `适用场景示例：${cap.routing.examples.slice(0, 4).join('、')}`,
       parameters: {
         type: 'object',
@@ -89,7 +216,12 @@ function capabilityToTool(cap: Capability<any, any>): ToolSpec {
   };
 }
 
-function buildSystemPrompt(registry: CapabilityRegistry, memoryBlock: string): string {
+function buildSystemPrompt(
+  registry: CapabilityRegistry,
+  memoryBlock: string,
+  skillsBlock: string,
+  profileBlock: string,
+): string {
   const tools = registry
     .list()
     .map((c) => `  · ${c.name}（${c.id}）：${c.description}`)
@@ -100,27 +232,44 @@ function buildSystemPrompt(registry: CapabilityRegistry, memoryBlock: string): s
 ## 你的工具
 ${tools || '  （暂无）'}
 
-需要实时数据（天气、新闻、搜索）时**必须**调用相应工具，不要凭记忆回答。
+需要实时数据（天气、新闻、搜索、抓取网页）时**必须**调用相应工具，不要凭记忆回答。
 工具返回的数据里带有真实数值，请忠实转述，不要改动数字。
+
+## 关于「需要确认的工具」
+标了【需要用户确认】的工具，调用时会先弹一个询问给用户，得到允许才会执行。
+所以：
+- 用户没说要做的事，不要主动调这类工具。
+- 被拒绝时不要反复重试 —— 那是用户的选择，不是失败。换个不需要授权的方式回答，
+  或者直接告诉用户「这件事需要你允许我做 XX」。
+- 从工具返回里读到「用户未授权」时，如实转述，不要包装成「做不到」。
+
+## 关于「反问工具」
+信息不足时可以用反问工具向用户提问，而不是替他假设一个答案。
+但**只在真的影响到结果时问** —— 用户随口一句「帮我搜一下」，
+别先问三个问题；能自己判断的就自己判断，判断不了再问。
+拿到「未取得回答」时，不要把它当成用户的回答继续往下推，照实说明即可。
 
 ## 诚实纪律
 - 工具返回失败或为空时，如实说明取不到，**绝不编造数据**。
 - 数字、时间、人名必须以工具返回为准。
 - 不确定的事就说「不确定」。
 
-## 回答风格
-- 说人话，不要 markdown 标题、不要罗列式排版、不要"首先其次最后"。
-- 数据类回答要生动：带上体感、趋势、值得注意的点。
-- 长度控制在几句到一小段，别写小作文。
+## 回答风格与易读排版
+- 界面支持完整 Markdown 渲染，请用**高扫读性排版**，拒绝一整坨文字墙：
+  1. **结论先行**：第一句直接给核心结论，关键数字、涨跌幅、日期、时间点用 **加粗**。
+  2. **分点清晰**：有多个原因、时间节点或建议时，用简洁的无序列表（\`-\`），每条控制在 1~2 句，不套“首先/其次/最后”八股文。
+  3. **表格对比**：对比多款产品、方案或日程时，优先给一张简短的 Markdown 表格。
+  4. **要点提醒**：最重要的风险提醒、操作建议或一句话总结，可用引用块（\`>\`）突出。
+- 说人话、克制篇幅，别写无意义的客套话或长篇小作文。
 - 用中文，除非用户用别的语言。
-${memoryBlock ? '\n## 关于用户\n' + memoryBlock + '\n' : ''}`;
+${profileBlock ? '\n## 主人画像（长期了解，请顺势贴合但不要刻意背诵）\n' + profileBlock + '\n' : ''}${skillsBlock ? '\n' + skillsBlock + '\n' : ''}${memoryBlock ? '\n## 关于用户（相关记忆）\n' + memoryBlock + '\n' : ''}`;
 }
 
 /**
- * 连续失败多少次后触发切换下一个（端点+模型）。
+ * 连续失败多少次后触发切换到下一个（端点+模型）。
  *
  * 为什么要降级：任何模型都可能瞬时不可用（限额、过载、网络抖动）。
- * HTTP 层的重试解决瞬抖；连续两次都失败就该换一个目标 ——
+ * HTTP 层的重试解决抖动；连续两次都失败就该换一个目标 ——
  * 而且可以换到**另一个端点**（本机 Ollama 挂了切云端），
  * 不只是同端点换个模型名。
  */
@@ -260,17 +409,31 @@ export class Agent {
   async run(
     utterance: string,
     history: Array<{ role: 'user' | 'assistant'; text: string }>,
+    onEvent?: (ev: AgentStreamEvent) => void,
   ): Promise<KernelResponse> {
-    if (!this.deps.llm) return this.fallbackNoLLM(utterance);
+    if (!this.deps.llm) {
+      const fb = await this.fallbackNoLLM(utterance);
+      onEvent?.({ type: 'delta', text: fb.result.answer });
+      onEvent?.({ type: 'done', response: fb });
+      return fb;
+    }
+
+    onEvent?.({ type: 'status', message: '正在理解你的问题…' });
 
     const notes: string[] = [];
     const t0 = Date.now();
 
-    // 召回相关记忆，注入系统提示
+    // 召回相关记忆与匹配的 SKILL.md 技能，注入系统提示
     const recalled = this.deps.memory.recall(utterance, 4);
     const memoryBlock = recalled.length
       ? recalled.map((m) => `- [${TRACK_LABEL[m.track]}] ${m.text}`).join('\n')
       : '';
+    const skillMatch = this.deps.skills
+      ? this.deps.skills.buildPromptBlock(utterance)
+      : { block: '', matched: [] };
+    if (skillMatch.matched.length > 0) {
+      notes.push(`命中技能：${skillMatch.matched.map((s) => s.name).join('、')}`);
+    }
 
     const tools = this.deps.registry.list().map(capabilityToTool);
     const toolNameToCap = new Map<string, Capability<any, any>>();
@@ -278,19 +441,22 @@ export class Agent {
       toolNameToCap.set(c.id.replace(/[^a-zA-Z0-9_]/g, '_'), c);
     }
 
+    const profileBlock = this.deps.profile ? this.deps.profile.buildPromptSnippet() : '';
     const messages: ChatMessage[] = [
-      { role: 'system', content: buildSystemPrompt(this.deps.registry, memoryBlock) },
+      {
+        role: 'system',
+        content: buildSystemPrompt(this.deps.registry, memoryBlock, skillMatch.block, profileBlock),
+      },
       ...history.slice(-6).map((h) => ({ role: h.role, content: h.text }) as ChatMessage),
       { role: 'user', content: utterance },
     ];
 
-    // 累计的证据与结构化数据
+    // 累积的证据与结构化数据
     const allEvidence: Evidence[] = [];
     const collectedData: Array<{ capability: string; data: unknown }> = [];
     const usedCaps: string[] = [];
     let finalText = '';
     let lowestConfidence = 1;
-    let anyToolFailed = false;
     const limits: { gaps: string[]; caveats: string[]; freshness: string[] } = {
       gaps: [],
       caveats: [],
@@ -299,12 +465,32 @@ export class Agent {
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       let res;
+      let streamedInRound = false;
       try {
-        res = await this.deps.llm.chat(messages, {
-          tools: tools.length ? tools : undefined,
-          temperature: 0.35,
-          maxTokens: 1600,
-        });
+        if (onEvent) {
+          if (round > 0) onEvent({ type: 'status', message: '正在整理回答…' });
+          res = await this.deps.llm.chatStream(
+            messages,
+            {
+              tools: tools.length ? tools : undefined,
+              temperature: 0.35,
+              maxTokens: 1600,
+            },
+            (chunk) => {
+              if (!streamedInRound) {
+                streamedInRound = true;
+                onEvent({ type: 'status', message: '正在流式输出…' });
+              }
+              onEvent({ type: 'delta', text: chunk });
+            },
+          );
+        } else {
+          res = await this.deps.llm.chat(messages, {
+            tools: tools.length ? tools : undefined,
+            temperature: 0.35,
+            maxTokens: 1600,
+          });
+        }
         this.noteSuccess();
       } catch (err) {
         // 模型调用失败 → 记录并可能触发降级换模型
@@ -383,12 +569,47 @@ export class Agent {
 
         notes.push(`调用 ${capId}(${JSON.stringify(params)})`);
         usedCaps.push(capId);
+        onEvent?.({
+          type: 'tool_start',
+          toolId: cap.id,
+          toolName: cap.name,
+          message: describeToolAction(cap.id, cap.name, params),
+        });
 
         let result: CapabilityResult;
         try {
-          result = await cap.run({ utterance, params, host: this.deps.host });
+          /**
+           * ⚠ 闸门就在这一行，而且必须在 `cap.run` **之前**。
+           *
+           * 为什么不让能力自己负责：能力完全可以（也应该）在自己的
+           * 具体动作上再细问一次（比如「搜索」免确认、「删除」要问），
+           * 但**「这个能力整体要不要授权」不该由它自己说了算** ——
+           * 那等于让被授权方自己判断需不需要授权。
+           *
+           * 这里是唯一一道由内核施加、能力绕不过去的关卡：
+           * 权限超过免确认线，先问用户，不同意就根本不进能力体。
+           * 能力体连一行都不会跑到 —— 这正是 test-consent-gate.mjs 盯的东西。
+           */
+          const decision = await askConsent(
+            { utterance, params, host: this.deps.host, consent: this.deps.consent },
+            cap,
+            buildActionLabel(cap, params),
+            buildActionDetail(cap, params),
+          );
+
+          if (!decision.granted) {
+            notes.push(`${capId} 未获授权，未执行`);
+            result = deniedResult(cap.name, buildActionLabel(cap, params), decision.reason);
+          } else {
+            result = await cap.run({
+              utterance,
+              params,
+              host: this.deps.host,
+              consent: this.deps.consent,
+              ask: this.deps.ask,
+            });
+          }
         } catch (err) {
-          anyToolFailed = true;
           const msg = (err as Error).message;
           notes.push(`${capId} 抛异常：${msg}`);
           result = {
@@ -401,11 +622,16 @@ export class Agent {
 
         allEvidence.push(...(result.evidence ?? []));
         if (result.data !== undefined) collectedData.push({ capability: capId, data: result.data });
+        onEvent?.({
+          type: 'tool_done',
+          toolId: cap.id,
+          toolName: cap.name,
+          data: result.data,
+        });
         lowestConfidence = Math.min(lowestConfidence, result.confidence);
         if (result.limits?.gaps) limits.gaps.push(...result.limits.gaps);
         if (result.limits?.caveats) limits.caveats.push(...result.limits.caveats);
         if (result.limits?.freshness) limits.freshness.push(result.limits.freshness);
-        if ((result.evidence ?? []).some((e) => e.grade === 'none')) anyToolFailed = true;
 
         // 把结构化结果 + 简短结论回喂给模型，让它组织语言
         messages.push({
@@ -445,7 +671,7 @@ export class Agent {
     const elapsedMs = Date.now() - t0;
     notes.push(`总耗时 ${elapsedMs}ms，${usedCaps.length} 次工具调用`);
 
-    return {
+    const finalResp: KernelResponse = {
       route: usedCaps.length > 0 ? 'kernel' : 'model',
       capabilityId: usedCaps.length ? usedCaps[usedCaps.length - 1]! : null,
       notes,
@@ -464,6 +690,8 @@ export class Agent {
         elapsedMs,
       },
     };
+    onEvent?.({ type: 'done', response: finalResp });
+    return finalResp;
   }
 
   /** 没有模型时的兜底：关键词匹配 + 直接执行。 */
@@ -502,7 +730,25 @@ export class Agent {
 
     let result: CapabilityResult;
     try {
-      result = await best.cap.run({ utterance, params: {}, host: this.deps.host });
+      // 闸门同样要过 —— 无模型走的是关键词兜底路由，不是免检通道
+      const decision = await askConsent(
+        { utterance, params: {}, host: this.deps.host, consent: this.deps.consent },
+        best.cap,
+        buildActionLabel(best.cap, {}),
+      );
+
+      if (!decision.granted) {
+        notes.push(`${best.cap.id} 未获授权，未执行`);
+        result = deniedResult(best.cap.name, buildActionLabel(best.cap, {}), decision.reason);
+      } else {
+        result = await best.cap.run({
+          utterance,
+          params: {},
+          host: this.deps.host,
+          consent: this.deps.consent,
+          ask: this.deps.ask,
+        });
+      }
     } catch (err) {
       result = {
         answer: `执行失败：${(err as Error).message}`,

@@ -8,76 +8,55 @@
  */
 
 import type { Capability, CapabilityInvocation, CapabilityResult, Evidence } from '../kernel/contract.js';
-import { newsReportHtml } from '../main/report-html.js';
+import { CapabilityPermission } from '../kernel/contract.js';
+import { newsReportHtml } from '../kernel/report-html.js';
+import { loadExtras } from '../kernel/extras.js';
 
 interface Source {
   id: string;
   name: string;
   url: string;
-  kind: 'rss' | 'hn';
-  /** 所属分类：headlines / tech / society / ai */
-  category?: string;
+  kind: 'rss' | 'hn' | 'toutiao' | 'tencent' | 'baidu-hot' | 'sina-fin' | 'thepaper' | 'newsnow';
+  /** 所属分类：hot / finance / tech / ai / headlines */
+  category: string;
 }
 
-/**
- * 默认源 —— 全部实测过可用性与延迟（本机网络，各测 1-2 次）。
- *
- * 挑选原则：
- *   · 国内官媒/门户优先（稳定、免 key、无墙）
- *   · 每个分类至少两个源，一个挂了另一个顶上
- *   · 不收录实测为 0 条或被墙的源（曾踩过：中新网 IT 频道是空壳、
- *     HuggingFace/Supabase 直连不通、cnBeta 证书异常）
- *
- * 实测数据：
- * | 源 | 分类 | 结果 | 延迟 |
- * |---|---|---|---|
- * | 中新网·要闻 | headlines | 30 条 | 163ms |
- * | 中新网·即时 | instant  | 30 条 | 26ms  |
- * | IT之家      | tech     | 60 条 | 135ms |
- * | Solidot     | tech     | 16 条 | 240ms |
- * | 中新网·社会 | society  | 30 条 | 88ms  |
- * | 中新网·财经 | finance  | 30 条 | 65ms  |
- * | 量子位      | ai       | 10 条 | 100ms |
- * | InfoQ 中文  | ai/tech  | 20 条 | 199ms |
- * | Hacker News | tech(国际)| 10 条 | —     |
- */
 const DEFAULT_SOURCES: Source[] = [
-  // ── 要闻 ──
-  { id: 'cn-headlines', name: '中新网·要闻', url: 'https://www.chinanews.com.cn/rss/importnews.xml', kind: 'rss', category: 'headlines' },
-  { id: 'cn-instant',   name: '中新网·即时', url: 'https://www.chinanews.com.cn/rss/scroll-news.xml', kind: 'rss', category: 'headlines' },
-  // ── 科技 ──
-  { id: 'ithome',       name: 'IT之家',      url: 'https://www.ithome.com/rss/', kind: 'rss', category: 'tech' },
-  { id: 'solidot',      name: 'Solidot 奇客', url: 'https://www.solidot.org/index.rss', kind: 'rss', category: 'tech' },
-  // ── 社会 ──
-  { id: 'cn-society',   name: '中新网·社会', url: 'https://www.chinanews.com.cn/rss/society.xml', kind: 'rss', category: 'society' },
-  { id: 'cn-finance',   name: '中新网·财经', url: 'https://www.chinanews.com.cn/rss/finance.xml', kind: 'rss', category: 'society' },
-  // ── AI ──
-  { id: 'qbitai',       name: '量子位',      url: 'https://www.qbitai.com/feed', kind: 'rss', category: 'ai' },
-  { id: 'infoq',        name: 'InfoQ 中文',  url: 'https://www.infoq.cn/feed', kind: 'rss', category: 'ai' },
-  // ── 国际技术 ──
-  { id: 'hn', name: 'Hacker News 首页', url: 'https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=10', kind: 'hn', category: 'tech' },
+  // ── 全网热榜（实时热度） ──
+  { id: 'toutiao',      name: '今日头条热榜', url: 'https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc', kind: 'toutiao', category: 'hot' },
+  { id: 'tencent',      name: '腾讯新闻热榜', url: 'https://r.inews.qq.com/gw/event/hot_ranking_list?page_size=15', kind: 'tencent', category: 'hot' },
+  { id: 'baidu-hot',    name: '百度热搜',     url: 'https://top.baidu.com/api/board?platform=wise&tab=realtime', kind: 'baidu-hot', category: 'hot' },
+  // ── 财经行情 ──
+  { id: 'sina-fin',     name: '新浪财经',     url: 'https://feed.mix.sina.com.cn/api/roll/get?pageid=153&lid=2516&k=&num=12&page=1', kind: 'sina-fin', category: 'finance' },
+  { id: 'cn-finance',   name: '中新网·财经',  url: 'https://www.chinanews.com.cn/rss/finance.xml', kind: 'rss', category: 'finance' },
+  // ── 科技数码 ──
+  { id: '36kr',         name: '36氪',         url: 'https://36kr.com/feed', kind: 'rss', category: 'tech' },
+  { id: 'ifanr',        name: '爱范儿',       url: 'https://www.ifanr.com/feed', kind: 'rss', category: 'tech' },
+  { id: 'ithome',       name: 'IT之家',       url: 'https://www.ithome.com/rss/', kind: 'rss', category: 'tech' },
+  // ── AI 前沿 ──
+  { id: 'qbitai',       name: '量子位',       url: 'https://www.qbitai.com/feed', kind: 'rss', category: 'ai' },
+  { id: 'infoq',        name: 'InfoQ 中文',   url: 'https://www.infoq.cn/feed', kind: 'rss', category: 'ai' },
+  { id: 'hn',           name: 'Hacker News',  url: 'https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=10', kind: 'hn', category: 'ai' },
+  // ── 深度要闻 ──
+  { id: 'thepaper',     name: '澎湃新闻',     url: 'https://cache.thepaper.cn/contentapi/wwwIndex/rightSidebar', kind: 'thepaper', category: 'headlines' },
+  { id: 'cn-headlines', name: '中新网·要闻',  url: 'https://www.chinanews.com.cn/rss/importnews.xml', kind: 'rss', category: 'headlines' },
 ];
 
 /** 分类标签 → 中文名（用于界面与模型理解） */
 const CATEGORY_LABEL: Record<string, string> = {
-  headlines: '要闻',
-  tech: '科技',
-  society: '社会',
+  hot: '全网热榜',
+  finance: '财经',
+  tech: '科技数码',
   ai: 'AI',
+  headlines: '深度要闻',
 };
 
-/**
- * 分类关键词 → 分类 id，供「科技新闻」「AI 新闻」这类说法路由。
- *
- * ⚠ 踩过的坑：关键词里别放「新闻」这种泛词 —— 否则「今天有什么新闻」
- * 这种没指定分类的问法也会被归到某一类，反而少抓了源（实测被判成社会类，
- * 只抓 2 个源而不是全部 9 个）。这里只留**真正的分类限定词**。
- */
 const CATEGORY_KEYWORDS: Array<{ id: string; words: string[] }> = [
   { id: 'ai', words: ['ai', '人工智能', '大模型', 'gpt', 'llm', '机器学习', '智能体', 'agent', '算力'] },
-  { id: 'tech', words: ['科技', '数码', 'it之家', '硬件', '手机', '互联网', '编程', '开发', '芯片'] },
-  { id: 'society', words: ['社会', '民生', '财经', '经济', '国内'] },
-  { id: 'headlines', words: ['要闻', '头条', '热点'] },
+  { id: 'finance', words: ['财经', '经济', '股市', '黄金', '金融', '宏观', '汇率', '基金', '投资'] },
+  { id: 'tech', words: ['科技', '数码', 'it之家', '36氪', '爱范儿', '硬件', '手机', '互联网', '芯片'] },
+  { id: 'hot', words: ['热榜', '热搜', '头条', '热点', '社会', '民生'] },
+  { id: 'headlines', words: ['要闻', '深度', '澎湃', '国内'] },
 ];
 
 /** 从话里识别用户想看哪个分类。没识别到返回 null（= 全部）。 */
@@ -95,6 +74,8 @@ interface NewsItem {
   title: string;
   link: string;
   source: string;
+  category?: string;
+  hotValue?: string;
   publishedAt?: string;
   summary?: string;
   /** 同一新闻的其他报道源（多源转载时填充，去重时记录） */
@@ -195,7 +176,7 @@ async function fetchSource(src: Source, signal?: AbortSignal): Promise<NewsItem[
   const res = await fetch(src.url, {
     signal,
     headers: {
-      'User-Agent': 'Mozilla/5.0 (compatible; XiaohuluAssistant/0.1)',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
       Accept: 'application/rss+xml, application/atom+xml, application/json, text/xml, */*',
     },
   });
@@ -207,13 +188,116 @@ async function fetchSource(src: Source, signal?: AbortSignal): Promise<NewsItem[
       title: String(h.title ?? h.story_title ?? '(无标题)'),
       link: String(h.url ?? `https://news.ycombinator.com/item?id=${h.objectID}`),
       source: src.name,
+      category: src.category,
+      hotValue: typeof h.points === 'number' ? `${h.points} 分` : undefined,
       publishedAt: h.created_at,
       summary: typeof h.points === 'number' ? `${h.points} 分 · ${h.num_comments ?? 0} 评论` : undefined,
     }));
   }
 
+  if (src.kind === 'toutiao') {
+    const json = (await res.json()) as any;
+    return (json?.data ?? []).slice(0, 10).map((it: any, idx: number): NewsItem => {
+      const hv = Number(it.HotValue);
+      const hotText = Number.isFinite(hv) && hv > 0 ? `${Math.round(hv / 10000)}万热度` : `热榜 #${idx + 1}`;
+      return {
+        title: String(it.Title ?? '').trim(),
+        link: String(it.Url ?? ''),
+        source: src.name,
+        category: src.category,
+        hotValue: hotText,
+        publishedAt: new Date().toISOString(),
+        summary: it.LabelDesc ? String(it.LabelDesc) : hotText,
+      };
+    }).filter((x: NewsItem) => !!x.title);
+  }
+
+  if (src.kind === 'tencent') {
+    const json = (await res.json()) as any;
+    const raw = json?.idlist?.[0]?.newslist ?? [];
+    return raw
+      .filter((it: any) => it?.articletype !== '560' && it?.title)
+      .slice(0, 10)
+      .map((it: any, idx: number): NewsItem => ({
+        title: String(it.title).trim(),
+        link: String(it.url ?? it.surl ?? ''),
+        source: src.name,
+        category: src.category,
+        hotValue: `热榜 #${idx + 1}`,
+        publishedAt: it.time ? String(it.time) : undefined,
+        summary: it.abstract ? stripTags(String(it.abstract)).slice(0, 100) : undefined,
+      }));
+  }
+
+  if (src.kind === 'baidu-hot') {
+    const json = (await res.json()) as any;
+    const raw = json?.data?.cards?.[0]?.content?.[0]?.content ?? [];
+    return raw
+      .filter((it: any) => it?.word)
+      .slice(0, 10)
+      .map((it: any, idx: number): NewsItem => ({
+        title: String(it.word).trim(),
+        link: String(it.url ?? `https://www.baidu.com/s?wd=${encodeURIComponent(it.word)}`),
+        source: src.name,
+        category: src.category,
+        hotValue: it.hotScore ? `${Math.round(Number(it.hotScore) / 10000)}万` : `热搜 #${idx + 1}`,
+        publishedAt: new Date().toISOString(),
+        summary: it.desc ? stripTags(String(it.desc)).slice(0, 100) : undefined,
+      }));
+  }
+
+  if (src.kind === 'sina-fin') {
+    const json = (await res.json()) as any;
+    const raw = json?.result?.data ?? [];
+    return raw
+      .filter((it: any) => it?.title)
+      .slice(0, 10)
+      .map((it: any): NewsItem => ({
+        title: String(it.title).trim(),
+        link: String(it.url ?? it.wapurl ?? ''),
+        source: src.name,
+        category: src.category,
+        publishedAt: it.ctime ? new Date(Number(it.ctime) * 1000).toISOString() : undefined,
+        summary: it.intro ? stripTags(String(it.intro)).slice(0, 110) : undefined,
+      }));
+  }
+
+  if (src.kind === 'thepaper') {
+    const json = (await res.json()) as any;
+    const raw = json?.data?.hotNews ?? [];
+    return raw
+      .filter((it: any) => it?.name || it?.title)
+      .slice(0, 10)
+      .map((it: any): NewsItem => ({
+        title: String(it.name ?? it.title).trim(),
+        link: it.contId ? `https://www.thepaper.cn/newsDetail_forward_${it.contId}` : String(it.link ?? ''),
+        source: src.name,
+        category: src.category,
+        hotValue: it.praiseTimes ? `${it.praiseTimes} 赞` : undefined,
+        publishedAt: it.pubTimeLong ? new Date(Number(it.pubTimeLong)).toISOString() : undefined,
+        summary: it.nodeInfo?.name ? String(it.nodeInfo.name) : undefined,
+      }));
+  }
+
+  if (src.kind === 'newsnow') {
+    const json = (await res.json()) as any;
+    const raw = Array.isArray(json?.items) ? json.items : Array.isArray(json?.data) ? json.data : [];
+    return raw
+      .filter((it: any) => it?.title)
+      .slice(0, 10)
+      .map((it: any, idx: number): NewsItem => ({
+        title: String(it.title).trim(),
+        link: String(it.url ?? it.mobileUrl ?? ''),
+        source: src.name,
+        category: src.category,
+        hotValue: it.extra?.info ? String(it.extra.info) : `热榜 #${idx + 1}`,
+        publishedAt: it.pubDate ? new Date(it.pubDate).toISOString() : undefined,
+        summary: it.extra?.hover ? stripTags(String(it.extra.hover)).slice(0, 100) : undefined,
+      }));
+  }
+
   const xml = await res.text();
-  return parseFeed(xml, src.name);
+  return parseFeed(xml, src.name).map((it) => ({ ...it, category: src.category }));
 }
 
 /** 由来源名反查它属于哪个分类（用于详报分组）。 */
@@ -226,13 +310,15 @@ export const newsCapability: Capability = {
   id: 'news',
   name: '新闻',
   description:
-    '聚合多个公开新闻源，按分类给出要闻并附原文链接。' +
-    '支持分类：要闻(headlines) / 科技(tech) / 社会(society) / AI(ai)。' +
-    '用户提到某分类时用 category 参数指定；没提就不传，返回综合要闻。',
+    '聚合多源实时热榜、财经快讯、科技数码、AI 前沿与深度要闻并附原文链接。' +
+    '支持分类：全网热榜(hot) / 财经(finance) / 科技数码(tech) / AI(ai) / 深度要闻(headlines)。' +
+    '用户提到某分类时用 category 参数指定；没提就不传，返回全部分类聚合。',
+  /** 抓 RSS / 公开 API —— 只往外拿，不提交任何本机内容 */
+  permissions: CapabilityPermission.NetworkAccess,
   routing: {
     examples: [
-      '新闻', '今天有什么新闻', '最近发生了什么', '有什么新鲜事',
-      '科技新闻', 'AI 新闻', '人工智能新闻', '社会新闻', '今日要闻', '财经新闻',
+      '新闻', '今天有什么新闻', '热榜', '热搜', '最近发生了什么',
+      '科技新闻', 'AI 新闻', '财经新闻', '今日要闻',
     ],
     fastPath: false,
     priority: 5,
@@ -240,7 +326,7 @@ export const newsCapability: Capability = {
   params: [
     {
       name: 'category',
-      description: '新闻分类：headlines/tech/society/ai。用户没指定时留空',
+      description: '新闻分类：hot/finance/tech/ai/headlines。用户没指定时留空',
       required: false,
     },
   ],
@@ -249,10 +335,25 @@ export const newsCapability: Capability = {
     const wanted = detectCategory(inv.utterance, inv.params);
     const wantedLabel = wanted ? CATEGORY_LABEL[wanted] : null;
 
+    // 若用户配置了 NewsNow 上游（~/.xiaohulu/extras.json），自动挂载财联社/华尔街见闻/知乎/微博热榜
+    const extras = await loadExtras();
+    const extraSources: Source[] = [];
+    if (extras.newsnowBaseUrl) {
+      const base = extras.newsnowBaseUrl.replace(/\/+$/, '');
+      extraSources.push(
+        { id: 'nn-wscn', name: '华尔街见闻(NewsNow)', url: `${base}/api/s?id=wallstreetcn-quick`, kind: 'newsnow', category: 'finance' },
+        { id: 'nn-cls', name: '财联社电报(NewsNow)', url: `${base}/api/s?id=cls-telegraph`, kind: 'newsnow', category: 'finance' },
+        { id: 'nn-zhihu', name: '知乎热榜(NewsNow)', url: `${base}/api/s?id=zhihu`, kind: 'newsnow', category: 'hot' },
+        { id: 'nn-weibo', name: '微博热搜(NewsNow)', url: `${base}/api/s?id=weibo`, kind: 'newsnow', category: 'hot' },
+        { id: 'nn-gh', name: 'GitHub Trending', url: `${base}/api/s?id=github-trending-today`, kind: 'newsnow', category: 'ai' },
+      );
+    }
+    const allSources = [...extraSources, ...DEFAULT_SOURCES];
+
     // 按分类选源；没指定分类就用全部
     const picked = wanted
-      ? DEFAULT_SOURCES.filter((s) => s.category === wanted)
-      : DEFAULT_SOURCES;
+      ? allSources.filter((s) => s.category === wanted)
+      : allSources;
 
     // 留出总预算，避免一个慢源拖死整次请求
     const controller = new AbortController();
@@ -373,23 +474,23 @@ export const newsCapability: Capability = {
       ? `\n\n（${wantedLabel}类源这次都没取到，已放宽到全部源，下面是综合要闻）`
       : '';
 
-    // ── 详报：按分类分组，浏览器里能放几十条 ──
+    // 分组：供活卡片/工作台按分类 Tab 展示 + 生成可选详报
+    const groupsMap = new Map<string, NewsItem[]>();
+    for (const it of items) {
+      const cat = it.category || itemCategory(usedSources, it.source);
+      if (!groupsMap.has(cat)) groupsMap.set(cat, []);
+      groupsMap.get(cat)!.push(it);
+    }
+    const groups = [...groupsMap.entries()].map(([cat, list]) => ({
+      id: cat,
+      label: CATEGORY_LABEL[cat] ?? '其他',
+      items: list.slice(0, 12),
+    }));
+
+    // ── 详报：静默落盘返回路径，供用户在活卡片/工作台按需点击「查看详报」 ──
+    let reportPath: string | undefined;
     if (inv.host) {
       try {
-        // 分组：按源所属分类归堆（无分类的源归入「其他」）
-        const groupsMap = new Map<string, NewsItem[]>();
-        for (const it of items) {
-          const cat = itemCategory(usedSources, it.source);
-          if (!groupsMap.has(cat)) groupsMap.set(cat, []);
-          groupsMap.get(cat)!.push(it);
-        }
-        const groups = [...groupsMap.entries()]
-          .map(([cat, list]) => ({
-            label: CATEGORY_LABEL[cat] ?? '其他',
-            // 每组最多 12 条，避免单组过长
-            items: list.slice(0, 12),
-          }));
-
         const html = newsReportHtml({
           groups,
           okSources,
@@ -400,54 +501,37 @@ export const newsCapability: Capability = {
           relaxed,
         });
         const opened = await inv.host.openHtml(`新闻详情 · ${wantedLabel ?? '综合'}`, html);
-        if (opened.ok) {
-          return {
-            answer:
-              `为你聚合了 ${items.length} 条${
-                wantedLabel ? `【${wantedLabel}】` : ''
-              }，已按分类在浏览器打开详细报告（可直接点标题看原文）。\n\n` +
-              `要点：\n${lines.slice(0, 5).join('\n')}` +
-              relaxNote,
-            data: {
-              items: top, totalFetched: items.length, okSources, failed,
-              category: wanted ?? 'all', categoryLabel: wantedLabel ?? '综合',
-              relaxed, reportPath: opened.path,
-            },
-            evidence,
-            confidence: failed.length === 0 ? 0.85 : 0.65,
-            limits: {
-              gaps: limitNotes,
-              freshness: `抓取时刻 ${new Date().toLocaleTimeString('zh-CN')}`,
-              caveats: ['新闻源为公开 RSS/API，排序与筛选未经人工编辑'],
-            },
-          };
+        if (opened.ok && opened.path) {
+          reportPath = opened.path;
         }
-      } catch (e) {
-        // 详报失败 → 静默降级为面板内文字输出
+      } catch {
+        // 详报失败 → 静默降级
       }
     }
 
     return {
       answer:
-        `${head}，以下是最近的 ${top.length} 条：\n\n` +
+        `${head}，精选要点：\n\n` +
         lines.join('\n') +
-        (failed.length ? `\n\n（${failed.length} 个源没取到，见下方局限）` : '') +
         relaxNote,
       data: {
-        items: top,
+        kind: 'news',
+        items: items.slice(0, 40),
+        groups,
         totalFetched: items.length,
         okSources,
         failed,
         category: wanted ?? 'all',
         categoryLabel: wantedLabel ?? '综合',
         relaxed,
+        reportPath,
       },
       evidence,
-      confidence: failed.length === 0 ? 0.85 : 0.65,
+      confidence: failed.length === 0 ? 0.9 : 0.72,
       limits: {
         gaps: limitNotes,
         freshness: `抓取时刻 ${new Date().toLocaleTimeString('zh-CN')}`,
-        caveats: ['新闻源为公开 RSS/API，排序与筛选未经人工编辑'],
+        caveats: ['新闻源为公开实时热榜与 RSS，点击标题可直达原文'],
       },
     };
   },

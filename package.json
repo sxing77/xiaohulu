@@ -1,16 +1,17 @@
 {
   "name": "xiaohulu",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "小葫芦 — 桌面上随叫随到的个人助手。双击 Ctrl，它出现在光标旁边。模型当大脑，能力当工具。",
+  "description": "小葫芦 2.0 — 灵动岛 + 双活卡片 + 洁净工作台（Tauri v2 + React 19 + Node Kernel + MCP + LBM）",
   "type": "module",
-  "main": "dist/main/index.cjs",
   "keywords": [
     "desktop-assistant",
-    "electron",
+    "tauri",
+    "react",
     "llm",
     "agent",
-    "tool-calling",
+    "mcp",
+    "lbm",
     "windows"
   ],
   "license": "MIT",
@@ -19,19 +20,18 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "watch": "node scripts/build.mjs --watch",
-    "start": "node scripts/build.mjs && electron .",
-    "serve": "node scripts/start.mjs",
-    "status": "node scripts/status.mjs",
+    "build:ui": "npm --prefix ui run build",
+    "build:debug": "node scripts/build.mjs && npm --prefix ui run build && cargo build --manifest-path src-tauri/Cargo.toml",
+    "build:release": "node scripts/build.mjs && npm --prefix ui run build && cargo build --release --manifest-path src-tauri/Cargo.toml",
+    "start": "node scripts/start-v2.mjs",
+    "v2:build": "npm run build:release",
+    "v2:start": "node scripts/start-v2.mjs",
     "setup-model": "node scripts/setup-model.mjs",
-    "test": "node scripts/test-all.mjs",
-    "test:all": "node scripts/test-all.mjs --with-model",
     "typecheck": "tsc --noEmit",
-    "icon": "node scripts/make-icon.mjs"
+    "icon": "node scripts/make-glass-icon.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
-    "electron": "^33.2.1",
     "esbuild": "^0.24.2",
     "typescript": "^5.7.2"
   }

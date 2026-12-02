@@ -9,8 +9,10 @@
  */
 
 import type { Capability, CapabilityInvocation, CapabilityResult } from '../kernel/contract.js';
+import { CapabilityPermission } from '../kernel/contract.js';
 import { fetchJson, trySources } from '../kernel/http.js';
-import { weatherReportHtml } from '../main/report-html.js';
+import { weatherReportHtml } from '../kernel/report-html.js';
+import { loadExtras } from '../kernel/extras.js';
 
 const WMO: Record<number, string> = {
   0: '晴', 1: '大致晴朗', 2: '局部多云', 3: '阴',
@@ -169,10 +171,112 @@ interface Normalized {
   hourly?: Array<{ time: string; temp: number; emoji: string; pop: number | null }>;
   /** 额外实况指标 */
   extras?: Record<string, string | number>;
+  /** 实时空气质量（Open-Meteo Air Quality，免 key） */
+  aqi?: { usAqi: number; pm25: number; pm10: number; label: string };
+  /** 可选和风天气官方预警与生活指数（配了 QWeather Key 自动生效） */
+  warnings?: Array<{ title: string; level: string; typeName: string; text?: string }>;
+  indices?: Array<{ name: string; category: string; text?: string }>;
+  lat?: number;
+  lon?: number;
   timezone: string;
   sourceLabel: string;
   sourceUrl: string;
   rawQuote: string;
+}
+
+function aqiLabel(aqi: number): string {
+  if (aqi <= 50) return '优';
+  if (aqi <= 100) return '良';
+  if (aqi <= 150) return '轻度污染';
+  if (aqi <= 200) return '中度污染';
+  return '重度污染';
+}
+
+async function fetchAqi(
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<Normalized['aqi'] | undefined> {
+  try {
+    const url =
+      `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}` +
+      `&current=us_aqi,pm2_5,pm10`;
+    const j = await fetchJson<any>(url, { timeoutMs: 3500, retries: 0 }, signal);
+    const c = j?.current;
+    if (!c || !Number.isFinite(Number(c.us_aqi))) return undefined;
+    const usAqi = Math.round(Number(c.us_aqi));
+    return {
+      usAqi,
+      pm25: Math.round(Number(c.pm2_5 ?? 0) * 10) / 10,
+      pm10: Math.round(Number(c.pm10 ?? 0) * 10) / 10,
+      label: aqiLabel(usAqi),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function fetchQWeatherEnhancements(
+  lat: number,
+  lon: number,
+  signal?: AbortSignal,
+): Promise<{
+  warnings?: Normalized['warnings'];
+  indices?: Normalized['indices'];
+}> {
+  try {
+    const extras = await loadExtras();
+    const apiKey = extras.qweatherApiKey || process.env.QWEATHER_API_KEY?.trim();
+    if (!apiKey) return {};
+    const host = (extras.qweatherHost || process.env.QWEATHER_HOST || 'devapi.qweather.com')
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '');
+    const loc = `${lon.toFixed(2)},${lat.toFixed(2)}`;
+    const headers = { 'X-QW-Api-Key': apiKey };
+
+    const [warnRes, idxRes] = await Promise.allSettled([
+      fetch(`https://${host}/v7/warning/now?location=${loc}&lang=zh&key=${encodeURIComponent(apiKey)}`, {
+        headers,
+        signal,
+      }).then((r) => (r.ok ? r.json() : null)),
+      fetch(`https://${host}/v7/indices/1d?type=3,1,2,9&location=${loc}&lang=zh&key=${encodeURIComponent(apiKey)}`, {
+        headers,
+        signal,
+      }).then((r) => (r.ok ? r.json() : null)),
+    ]);
+
+    const warnings: NonNullable<Normalized['warnings']> = [];
+    if (warnRes.status === 'fulfilled' && warnRes.value?.code === '200' && Array.isArray(warnRes.value.warning)) {
+      for (const w of warnRes.value.warning.slice(0, 3)) {
+        if (!w?.title) continue;
+        warnings.push({
+          title: String(w.title),
+          level: String(w.severityColor || w.level || ''),
+          typeName: String(w.typeName || ''),
+          text: w.text ? String(w.text).slice(0, 140) : undefined,
+        });
+      }
+    }
+
+    const indices: NonNullable<Normalized['indices']> = [];
+    if (idxRes.status === 'fulfilled' && idxRes.value?.code === '200' && Array.isArray(idxRes.value.daily)) {
+      for (const d of idxRes.value.daily.slice(0, 4)) {
+        if (!d?.name || !d?.category) continue;
+        indices.push({
+          name: String(d.name).replace(/指数$/, ''),
+          category: String(d.category),
+          text: d.text ? String(d.text) : undefined,
+        });
+      }
+    }
+
+    return {
+      warnings: warnings.length > 0 ? warnings : undefined,
+      indices: indices.length > 0 ? indices : undefined,
+    };
+  } catch {
+    return {};
+  }
 }
 
 /** 源 A：Open-Meteo（字段最全，含逐小时） */
@@ -192,7 +296,11 @@ async function fromOpenMeteo(city: string, days: number, signal?: AbortSignal): 
     `&hourly=temperature_2m,weather_code,precipitation_probability` +
     `&timezone=auto&forecast_days=${days}`;
 
-  const json = await fetchJson<any>(url, { timeoutMs: 6000, retries: 1 }, signal);
+  const [json, aqi, qw] = await Promise.all([
+    fetchJson<any>(url, { timeoutMs: 6000, retries: 1 }, signal),
+    fetchAqi(place.latitude, place.longitude, signal),
+    fetchQWeatherEnhancements(place.latitude, place.longitude, signal),
+  ]);
   const cur = json?.current;
   const daily = json?.daily;
   if (!cur || !daily) throw new Error('Open-Meteo 响应结构异常');
@@ -273,6 +381,9 @@ async function fromOpenMeteo(city: string, days: number, signal?: AbortSignal): 
     }),
     hourly,
     extras: Object.keys(extras).length ? extras : undefined,
+    aqi,
+    warnings: qw.warnings,
+    indices: qw.indices,
     timezone: json.timezone ?? '本地时区',
     sourceLabel: 'Open-Meteo',
     sourceUrl: url,
@@ -376,6 +487,8 @@ export const weatherCapability: Capability = {
   id: 'weather',
   name: '天气',
   description: '查询任意城市的实时天气与未来多天预报（多数据源自动切换）',
+  /** 查公开气象接口 —— 只往外拿 */
+  permissions: CapabilityPermission.NetworkAccess,
   routing: {
     examples: ['天气', '气温', '多少度', '会下雨吗', '要带伞吗', '未来一周天气', '冷不冷'],
     fastPath: true,
@@ -463,8 +576,18 @@ export const weatherCapability: Capability = {
     ];
 
     let answer = lines.join('\n');
+    if (n.aqi) {
+      answer += `\n空气质量：${n.aqi.label}（AQI ${n.aqi.usAqi}，PM2.5 ${n.aqi.pm25} μg/m³）。`;
+    }
+    if (n.warnings && n.warnings.length > 0) {
+      answer += `\n⚠️ 气象预警：${n.warnings.map((w) => w.title).join('；')}。`;
+    }
+    if (n.indices && n.indices.length > 0) {
+      answer += `\n生活指数：${n.indices.map((idx) => `${idx.name}${idx.category}`).join(' · ')}。`;
+    }
 
-    // ── 详报：小窗口装不下逐小时/多天明细，交给浏览器 ──
+    // ── 详报：静默落盘返回路径，供用户在活卡片/工作台按需点击「查看详报」 ──
+    let reportPath: string | undefined;
     if (inv.host) {
       try {
         const html = weatherReportHtml({
@@ -480,27 +603,29 @@ export const weatherCapability: Capability = {
           caveats,
         });
         const opened = await inv.host.openHtml(`${n.cityLabel} 天气详情`, html);
-        if (opened.ok) {
-          answer += `\n\n📊 详细报告已在浏览器打开（逐小时 + ${n.forecast.length} 天预报 + 气压/云量等实况）。`;
-        } else {
-          answer += `\n\n（详报生成失败：${opened.error ?? '未知原因'}）`;
+        if (opened.ok && opened.path) {
+          reportPath = opened.path;
         }
-      } catch (e) {
+      } catch {
         // 详报失败不能拖垮主回答 —— 静默降级
-        answer += `\n\n（详报生成异常：${(e as Error).message}）`;
       }
     }
 
     return {
       answer,
       data: {
+        kind: 'weather',
         city: n.cityLabel,
         current: n.current,
         forecast: n.forecast,
         hourly: n.hourly,
         extras: n.extras,
+        aqi: n.aqi,
+        warnings: n.warnings,
+        indices: n.indices,
         days,
         source: n.sourceLabel,
+        reportPath,
       },
       evidence: [
         {

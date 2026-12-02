@@ -9,6 +9,7 @@
  */
 
 import type { Capability, CapabilityInvocation, CapabilityResult } from '../kernel/contract.js';
+import { CapabilityPermission } from '../kernel/contract.js';
 import type { MemoryStore, MemoryTrack } from '../kernel/memory.js';
 import { TRACK_LABEL } from '../kernel/memory.js';
 
@@ -36,6 +37,13 @@ export function createMemoryCapability(memory: MemoryStore): Capability {
     id: 'memory',
     name: '记忆',
     description: '记住你说过的事实、偏好、决定与踩过的坑，并在以后自动用上',
+    /**
+     * 记忆是**唯一会把用户的话长期落盘**的能力 —— 它写 ~/.xiaohulu/memory.json，
+     * 而且写进去的东西以后每一轮对话都会被召回注入系统提示。
+     * 「记住这个」是一句很轻的话，但它产生的是一份持久的个人档案，
+     * 所以它必须落在免确认线之上。
+     */
+    permissions: CapabilityPermission.FileAccess,
     routing: {
       examples: ['记住', '记一下', '你记得什么', '我之前说过什么', '忘掉', '我的偏好'],
       fastPath: true,

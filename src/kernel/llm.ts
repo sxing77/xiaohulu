@@ -4,7 +4,7 @@
  * 两个关键点（都是实测踩出来的）：
  *
  * 1. 推理模型的内容在 reasoning_content 里。
- *    本机 WorkBuddy 跑的是 deepseek-v4.1-flash，它返回
+ *    例如本机的 deepseek-v4.1-flash，它返回
  *    { content: "", reasoning_content: "..." }。第一版只看 content，
  *    于是永远拿到空字符串。现在两个字段都读，且优先 content。
  *
@@ -220,6 +220,144 @@ export class LLMClient {
       finishReason: json?.choices?.[0]?.finish_reason ?? 'stop',
       usage,
     };
+  }
+
+  /** 流式单轮补全 —— 支持 OpenAI SSE、推理模型 reasoning_content 与增量 tool_calls。 */
+  async chatStream(
+    messages: ChatMessage[],
+    opts: CompleteOptions = {},
+    onDelta?: (chunk: string) => void,
+  ): Promise<LLMResult> {
+    const body: Record<string, unknown> = {
+      model: this.model,
+      messages,
+      temperature: opts.temperature ?? 0.3,
+      max_tokens: opts.maxTokens ?? 2048,
+      stream: true,
+    };
+    if (opts.tools && opts.tools.length > 0) {
+      body.tools = opts.tools;
+      body.tool_choice = 'auto';
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+
+    try {
+      const res = await fetch(`${this.baseURL.replace(/\/+$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        throw new Error(`HTTP ${res.status} ${res.statusText} ${text.slice(0, 300)}`);
+      }
+
+      const ctype = res.headers.get('content-type') ?? '';
+      // 部分本机网关忽略 stream:true 直接回 JSON —— 平滑兼容
+      if (!ctype.includes('text/event-stream') || !res.body) {
+        const json = (await res.json()) as any;
+        const msg = json?.choices?.[0]?.message;
+        const content =
+          typeof msg?.content === 'string' && msg.content.trim()
+            ? msg.content
+            : typeof msg?.reasoning_content === 'string'
+              ? msg.reasoning_content
+              : '';
+        if (content && onDelta) onDelta(content);
+        this.lastError = null;
+        return {
+          content,
+          toolCalls: Array.isArray(msg?.tool_calls) ? msg.tool_calls : [],
+          finishReason: json?.choices?.[0]?.finish_reason ?? 'stop',
+        };
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buf = '';
+      let contentAcc = '';
+      let reasoningAcc = '';
+      let finishReason = 'stop';
+      const toolMap = new Map<number, ToolCall>();
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+
+        let nlIdx: number;
+        while ((nlIdx = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, nlIdx).trim();
+          buf = buf.slice(nlIdx + 1);
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+
+          let parsed: any;
+          try {
+            parsed = JSON.parse(payload);
+          } catch {
+            continue;
+          }
+          const choice = parsed?.choices?.[0];
+          if (!choice) continue;
+          if (choice.finish_reason) finishReason = choice.finish_reason;
+
+          const delta = choice.delta;
+          if (!delta) continue;
+
+          if (typeof delta.content === 'string' && delta.content.length > 0) {
+            contentAcc += delta.content;
+            if (onDelta) onDelta(delta.content);
+          }
+          if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+            reasoningAcc += delta.reasoning_content;
+          }
+          if (Array.isArray(delta.tool_calls)) {
+            for (const tc of delta.tool_calls) {
+              const idx = typeof tc.index === 'number' ? tc.index : 0;
+              const existing = toolMap.get(idx) ?? {
+                id: tc.id || `call_${idx}`,
+                type: 'function' as const,
+                function: { name: '', arguments: '' },
+              };
+              if (tc.id) existing.id = tc.id;
+              if (tc.function?.name) existing.function.name += tc.function.name;
+              if (tc.function?.arguments) existing.function.arguments += tc.function.arguments;
+              toolMap.set(idx, existing);
+            }
+          }
+        }
+      }
+
+      const finalContent = contentAcc.trim() ? contentAcc : reasoningAcc;
+      if (!contentAcc.trim() && reasoningAcc && onDelta) {
+        onDelta(reasoningAcc);
+      }
+
+      this.lastError = null;
+      return {
+        content: finalContent,
+        toolCalls: [...toolMap.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v),
+        finishReason,
+      };
+    } catch (err) {
+      this.lastError = (err as Error).message;
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** 兼容旧接口：只要文本。 */
