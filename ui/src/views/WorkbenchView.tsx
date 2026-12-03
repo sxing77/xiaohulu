@@ -5,14 +5,12 @@ import {
   ArrowRight,
   ArrowUp,
   BarChart3,
-  BookOpen,
   Bot,
   Check,
   Clock,
   CloudSun,
+  Compass,
   ExternalLink,
-  Eye,
-  EyeOff,
   FolderKanban,
   FolderOpen,
   KeyRound,
@@ -24,7 +22,6 @@ import {
   Plug,
   Plus,
   RefreshCw,
-  Search,
   Send,
   Sparkles,
   StickyNote as StickyNoteIcon,
@@ -36,15 +33,16 @@ import { RichResultView } from '../components/RichResultView';
 import { ProfilePanel } from '../components/ProfilePanel';
 import { FilesPanel } from '../components/FilesPanel';
 import { WechatPanel } from '../components/WechatPanel';
+import { TravelPanel } from '../components/TravelPanel';
 import {
   api,
   dedupeEvidence,
   extractStructuredData,
   tauriInvoke,
+  type DailyDigestItem,
   type DshSearchConfigView,
   type ExtrasConfigView,
   type KernelResponse,
-  type LbmSearchHit,
   type LiveCardPayload,
   type McpServerStatus,
   type ProviderConfig,
@@ -54,7 +52,7 @@ import {
   type StickyNote,
 } from '../lib/api';
 
-type Section = 'ask' | 'notes' | 'skills' | 'cron' | 'files' | 'wechat' | 'ai' | 'profile';
+type Section = 'ask' | 'cron' | 'files' | 'wechat' | 'travel' | 'ai' | 'profile';
 
 interface ChatTurn {
   id: string;
@@ -89,13 +87,9 @@ export function WorkbenchView() {
   const [askInput, setAskInput] = useState('');
   const [asking, setAsking] = useState(false);
 
-  // Notes & LBM tab
+  // Sticky Notes shared state (rendered inside FilesPanel sub-tab & quick create)
   const [notes, setNotes] = useState<StickyNote[]>([]);
-  const [lbmQuery, setLbmQuery] = useState('');
-  const [lbmHits, setLbmHits] = useState<LbmSearchHit[]>([]);
-  const [lbmSearching, setLbmSearching] = useState(false);
-  const [quickMemo, setQuickMemo] = useState('');
-  const [memoSaved, setMemoSaved] = useState('');
+  const [aiSubTab, setAiSubTab] = useState<'models' | 'skills'>('models');
 
   // Schedules tab
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
@@ -125,14 +119,19 @@ export function WorkbenchView() {
     'direct',
   ]);
   const [wechatCount, setWechatCount] = useState(0);
+  const [tripsCount, setTripsCount] = useState(0);
+  const [todayDigests, setTodayDigests] = useState<DailyDigestItem[]>([]);
+  const [expandedDigestId, setExpandedDigestId] = useState<string | null>(null);
+  const [digestArchiveMsg, setDigestArchiveMsg] = useState('');
   const [savingDsh, setSavingDsh] = useState(false);
   const [dshMsg, setDshMsg] = useState('');
 
-  // Optional QWeather & NewsNow extras
+  // Optional QWeather, NewsNow & Amap extras
   const [extras, setExtras] = useState<ExtrasConfigView | null>(null);
   const [qwKeyDraft, setQwKeyDraft] = useState('');
   const [qwHostDraft, setQwHostDraft] = useState('devapi.qweather.com');
   const [newsnowDraft, setNewsnowDraft] = useState('');
+  const [amapKeyDraft, setAmapKeyDraft] = useState('');
   const [savingExtras, setSavingExtras] = useState(false);
   const [extrasMsg, setExtrasMsg] = useState('');
 
@@ -159,7 +158,7 @@ export function WorkbenchView() {
 
   const refreshAll = async () => {
     try {
-      const [st, cfg, nts, sch, sk, dsh, ext] = await Promise.all([
+      const [st, cfg, nts, sch, sk, dsh, ext, dig] = await Promise.all([
         api.status(),
         api.getConfig(),
         api.listNotes(),
@@ -167,6 +166,7 @@ export function WorkbenchView() {
         api.listSkills(),
         api.getDshSearchConfig(),
         api.getExtras(),
+        api.getTodayDigests(),
       ]);
       setStatus(st);
       setMcpServers(st.mcpServers ?? []);
@@ -184,6 +184,8 @@ export function WorkbenchView() {
       setDshConfig(dsh);
       setDshOrder(dsh.order ?? ['exa', 'anysearch', 'tavily', 'apify', 'jina', 'searxng', 'direct']);
       setWechatCount(st.wechatCount ?? 0);
+      setTripsCount(st.tripsCount ?? 0);
+      setTodayDigests(dig.items ?? []);
       setExtras(ext);
       setQwHostDraft(ext.qweatherHost || 'devapi.qweather.com');
       setNewsnowDraft(ext.newsnowBaseUrl || '');
@@ -259,6 +261,11 @@ export function WorkbenchView() {
       });
     } finally {
       setAsking(false);
+      // Refresh today's valuable search digest strip & WeChat auto-capture count cleanly
+      setTimeout(() => {
+        void api.getTodayDigests().then((d) => setTodayDigests(d.items ?? [])).catch(() => {});
+        void api.status().then((st) => setWechatCount(st.wechatCount ?? 0)).catch(() => {});
+      }, 900);
     }
   };
 
@@ -314,26 +321,6 @@ export function WorkbenchView() {
     await api.deleteNote(id);
     setNotes((prev) => prev.filter((x) => x.id !== id));
     await tauriInvoke('close_note_window', { id });
-  };
-
-  const runLbmSearch = async () => {
-    if (!lbmQuery.trim()) return;
-    setLbmSearching(true);
-    try {
-      const { hits } = await api.lbmSearch(lbmQuery.trim(), 15);
-      setLbmHits(hits);
-    } finally {
-      setLbmSearching(false);
-    }
-  };
-
-  const submitQuickMemo = async () => {
-    if (!quickMemo.trim()) return;
-    const text = quickMemo.trim();
-    setQuickMemo('');
-    const out = await api.lbmIngest(text);
-    setMemoSaved(out.ok ? '已交由 LBM 自动归档' : `写入失败：${out.output}`);
-    setTimeout(() => setMemoSaved(''), 2600);
   };
 
   // ── Schedules Actions ────────────────────────────────────────
@@ -511,19 +498,22 @@ export function WorkbenchView() {
     }
   };
 
-  const saveExtrasConfig = async (clearQwKey = false) => {
+  const saveExtrasConfig = async (clearTarget?: 'qw' | 'amap') => {
     setSavingExtras(true);
     setExtrasMsg('');
     try {
       const res = await api.saveExtras({
-        qweatherApiKey: clearQwKey ? null : qwKeyDraft.trim() || undefined,
-        keepQweatherKey: !clearQwKey,
+        qweatherApiKey: clearTarget === 'qw' ? null : qwKeyDraft.trim() || undefined,
+        keepQweatherKey: clearTarget !== 'qw',
         qweatherHost: qwHostDraft.trim() || 'devapi.qweather.com',
         newsnowBaseUrl: newsnowDraft.trim(),
+        amapApiKey: clearTarget === 'amap' ? null : amapKeyDraft.trim() || undefined,
+        keepAmapKey: clearTarget !== 'amap',
       });
       setExtras(res.extras);
       setQwKeyDraft('');
-      setExtrasMsg('已保存天气/新闻增强源配置，下次查询即生效');
+      setAmapKeyDraft('');
+      setExtrasMsg('已保存天气/新闻/高德地图增强源配置，下次查询即生效');
       setTimeout(() => setExtrasMsg(''), 3000);
     } catch (err) {
       setExtrasMsg(`保存失败：${(err as Error).message}`);
@@ -611,16 +601,15 @@ export function WorkbenchView() {
 
   const navItems: Array<{ id: Section; label: string; icon: typeof MessageSquare; badge?: string }> = [
     { id: 'ask', label: '深度提问', icon: MessageSquare },
-    { id: 'notes', label: '便签与 LBM', icon: StickyNoteIcon, badge: String(notes.length) },
-    {
-      id: 'skills',
-      label: '生活技能包',
-      icon: BookOpen,
-      badge: String(skills.filter((s) => s.enabled).length),
-    },
     { id: 'cron', label: '定时任务', icon: Clock, badge: String(schedules.filter((s) => s.enabled).length) },
-    { id: 'files', label: '空间与文件整理', icon: FolderKanban },
-    { id: 'wechat', label: '公众号阅读库', icon: Newspaper, badge: String(wechatCount) },
+    {
+      id: 'files',
+      label: '空间与文件整理',
+      icon: FolderKanban,
+      badge: notes.length > 0 ? String(notes.length) : undefined,
+    },
+    { id: 'wechat', label: '微信中心', icon: Newspaper, badge: String(wechatCount) },
+    { id: 'travel', label: '旅行与地图', icon: Compass, badge: String(tripsCount) },
     { id: 'ai', label: 'AI 模型与 MCP', icon: Bot, badge: String(mcpServers.filter((m) => m.connected).length) },
     {
       id: 'profile',
@@ -725,6 +714,90 @@ export function WorkbenchView() {
                 贴一张桌面便签
               </button>
             </header>
+
+            {/* Today's Valuable Search Digest Strip (auto-archives to LBM daily & clears) */}
+            {(todayDigests.length > 0 || digestArchiveMsg) && (
+              <div className="rounded-2xl border border-[#eceef2] bg-[#fafbfc] p-3 space-y-2 shrink-0">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-bold text-[#141416] flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#d95d39]" />
+                    今日有价值搜索（{todayDigests.length} 条 · 每日自动归档 LBM 后清空）
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {digestArchiveMsg && <span className="text-emerald-700 font-medium">{digestArchiveMsg}</span>}
+                    {todayDigests.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const out = await api.archiveClearDigests();
+                          if (out.ok) {
+                            setTodayDigests([]);
+                            setDigestArchiveMsg(`已将 ${out.count} 条精华归档进 LBM 并清空`);
+                            setTimeout(() => setDigestArchiveMsg(''), 3000);
+                          }
+                        }}
+                        className="text-[10.5px] px-2 py-0.5 rounded-md bg-white hover:bg-[#fff5eb] border border-[#e5e7eb] text-[#525866] hover:text-[#c2410c] cursor-pointer"
+                      >
+                        归档 LBM 并清空
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {todayDigests.length > 0 && (
+                  <div className="space-y-1 max-h-[156px] overflow-y-auto pr-0.5">
+                    {todayDigests.map((dg) => {
+                      const open = expandedDigestId === dg.id;
+                      return (
+                        <div
+                          key={dg.id}
+                          className="rounded-xl bg-white border border-[#eceef2] px-2.5 py-1.5 text-xs space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedDigestId(open ? null : dg.id)}
+                              className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+                            >
+                              <span className="font-mono text-[10px] text-[#9ca3af] shrink-0">{dg.time}</span>
+                              <span className="font-medium text-[#141416] group-hover:text-[#d95d39] truncate">
+                                {dg.shortSummary}
+                              </span>
+                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void turnToNote(dg.question, dg.answer)}
+                                className="px-1.5 py-0.5 rounded bg-[#fff5eb] text-[#c2410c] text-[10px] font-medium cursor-pointer"
+                              >
+                                转便签
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await api.deleteDigest(dg.id);
+                                  setTodayDigests(res.items);
+                                }}
+                                className="p-0.5 text-[#9ca3af] hover:text-red-600 cursor-pointer"
+                                title="移除"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                          {open && (
+                            <div className="pt-1.5 border-t border-[#f3f4f6] space-y-1">
+                              <div className="text-[11px] text-[#6b7280]">原问：{dg.question}</div>
+                              <RichResultView answer={dg.answer} />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="flex-1 overflow-y-auto space-y-3 pr-1">
               {turns.length === 0 ? (
@@ -879,338 +952,7 @@ export function WorkbenchView() {
           </div>
         )}
 
-        {/* ── TAB 2: 便签与 LBM ────────────────────────────────── */}
-        {section === 'notes' && (
-          <div className="flex-1 flex flex-col min-h-0 p-6 gap-5 overflow-y-auto">
-            <header className="flex items-center justify-between pb-3 border-b border-[#eceef2]">
-              <div>
-                <h1 className="text-[17px] font-bold">桌面便签 &amp; LBM 外挂记忆</h1>
-                <p className="text-[12px] text-[#6b7280] mt-0.5">
-                  所有库全量可读 · 写入自动遵循 LBM 规则分流（{status?.lbm.summary || '检测中'}）
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void createDesktopNote()}
-                className="px-3.5 py-1.5 rounded-xl bg-[#1f1b18] hover:bg-[#322c27] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                新建桌面便签
-              </button>
-            </header>
-
-            {/* Desktop Sticky Notes Grid */}
-            <section className="space-y-2.5">
-              <div className="text-xs font-semibold text-[#525866]">桌面常驻便签（{notes.length}）</div>
-              <div className="grid grid-cols-2 gap-3">
-                {notes.map((n) => (
-                  <div
-                    key={n.id}
-                    className="rounded-2xl border border-[#eee0b8] bg-[#fffcf2] p-3.5 flex flex-col justify-between gap-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13px] font-bold text-[#785314] truncate">{n.title}</span>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void toggleNoteVisible(n)}
-                          className="px-2 py-0.5 rounded-md bg-white border border-[#e8dab5] text-[11px] text-[#5c4213] flex items-center gap-1 cursor-pointer hover:bg-[#fef8e6]"
-                        >
-                          {n.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                          {n.visible ? '桌面显示中' : '贴到桌面'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void deleteNote(n.id)}
-                          className="p-1 rounded-md hover:bg-red-500/10 text-[#9ca3af] hover:text-red-600 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="text-[12px] text-[#4b5563] line-clamp-3 whitespace-pre-wrap">
-                      {n.content || '（空白便签）'}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            {/* Quick LBM Ingest + Federated Search */}
-            <section className="space-y-3 pt-2 border-t border-[#eceef2]">
-              <div className="text-xs font-semibold text-[#525866]">LBM 全局联邦检索 &amp; 随手归档</div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void submitQuickMemo();
-                  }}
-                  className="flex gap-2"
-                >
-                  <input
-                    type="text"
-                    value={quickMemo}
-                    onChange={(e) => setQuickMemo(e.target.value)}
-                    placeholder="随手记一条灵感直接进 LBM…"
-                    className="flex-1 rounded-xl border border-[#d6dae1] px-3 py-2 text-xs outline-none focus:border-[#d95d39]"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 py-2 rounded-xl bg-[#d95d39] text-white text-xs font-semibold cursor-pointer shrink-0"
-                  >
-                    存入
-                  </button>
-                </form>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void runLbmSearch();
-                  }}
-                  className="flex gap-2"
-                >
-                  <input
-                    type="text"
-                    value={lbmQuery}
-                    onChange={(e) => setLbmQuery(e.target.value)}
-                    placeholder="跨所有 LBM 库检索历史记忆…"
-                    className="flex-1 rounded-xl border border-[#d6dae1] px-3 py-2 text-xs outline-none focus:border-[#141416]"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 py-2 rounded-xl bg-[#1f1b18] text-white text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
-                  >
-                    {lbmSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-                    搜记忆
-                  </button>
-                </form>
-              </div>
-
-              {memoSaved && <div className="text-xs text-emerald-700 font-medium">{memoSaved}</div>}
-
-              {lbmHits.length > 0 && (
-                <div className="space-y-2">
-                  {lbmHits.map((h) => (
-                    <div
-                      key={h.refId}
-                      className="rounded-xl border border-[#e8eaef] bg-[#fafbfc] p-3 space-y-1"
-                    >
-                      <div className="flex items-center justify-between text-[10.5px]">
-                        <span className="font-mono text-[#d95d39] font-semibold">{h.refId}</span>
-                        <span className="text-[#6b7280]">
-                          {h.drawer} · {h.source}
-                        </span>
-                      </div>
-                      <div className="text-[12px] text-[#374151] leading-relaxed">{h.snippet}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
-        )}
-
-        {/* ── TAB 3: 生活技能包 (Zero-Code SKILL.md) ───────────── */}
-        {section === 'skills' && (
-          <div className="flex-1 flex flex-col min-h-0 p-6 gap-5 overflow-y-auto">
-            <header className="flex items-center justify-between pb-3 border-b border-[#eceef2]">
-              <div>
-                <h1 className="text-[17px] font-bold">生活技能包（SKILL.md 零代码热插拔）</h1>
-                <p className="text-[12px] text-[#6b7280] mt-0.5">
-                  命中关键词自动注入工作流与排版规范 · 放进{' '}
-                  <span className="font-mono text-[#141416]">{skillsDir || '~/.xiaohulu/skills'}</span> 即可生效
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {skillsDir && (
-                  <button
-                    type="button"
-                    onClick={() => void api.openExternal(skillsDir)}
-                    className="px-3 py-1.5 rounded-xl border border-[#d6dae1] bg-white hover:bg-[#f7f8fa] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5 text-[#6b7280]" />
-                    打开目录
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditingSkill({
-                      name: '',
-                      description: '',
-                      triggersText: '',
-                      enabled: true,
-                      body: '当用户提到相关问题时：\n1. 先调用必要工具查实时数据。\n2. 用清晰的要点或对比表格输出结论。',
-                    })
-                  }
-                  className="px-3.5 py-1.5 rounded-xl bg-[#d95d39] hover:bg-[#e56a46] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  新建技能
-                </button>
-              </div>
-            </header>
-
-            {skillMsg && (
-              <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium">
-                {skillMsg}
-              </div>
-            )}
-
-            {editingSkill && (
-              <div className="rounded-2xl border border-[#fed7aa] bg-[#fffaf5] p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-bold text-[#9a3412]">
-                    {editingSkill.id ? `编辑技能：${editingSkill.name}` : '新建零代码技能（自动生成 SKILL.md）'}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setEditingSkill(null)}
-                    className="text-xs text-[#6b7280] hover:text-[#141416] cursor-pointer"
-                  >
-                    取消
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <div>
-                    <label className="text-[10.5px] text-[#6b7280] block mb-1">技能名称</label>
-                    <input
-                      type="text"
-                      value={editingSkill.name}
-                      onChange={(e) => setEditingSkill({ ...editingSkill, name: e.target.value })}
-                      placeholder="例如：租房避坑清单 / 旅行行程规划"
-                      className="w-full rounded-lg border border-[#d6dae1] bg-white px-2.5 py-1.5 outline-none focus:border-[#d95d39]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10.5px] text-[#6b7280] block mb-1">触发关键词（逗号分隔）</label>
-                    <input
-                      type="text"
-                      value={editingSkill.triggersText}
-                      onChange={(e) => setEditingSkill({ ...editingSkill, triggersText: e.target.value })}
-                      placeholder="例如：租房, 看房, 搬家, 押金"
-                      className="w-full rounded-lg border border-[#d6dae1] bg-white px-2.5 py-1.5 outline-none focus:border-[#d95d39]"
-                    />
-                  </div>
-                </div>
-                <div className="text-xs">
-                  <label className="text-[10.5px] text-[#6b7280] block mb-1">一句话简介</label>
-                  <input
-                    type="text"
-                    value={editingSkill.description}
-                    onChange={(e) => setEditingSkill({ ...editingSkill, description: e.target.value })}
-                    placeholder="这个技能在什么时候派上用场、会输出什么结构？"
-                    className="w-full rounded-lg border border-[#d6dae1] bg-white px-2.5 py-1.5 outline-none focus:border-[#d95d39]"
-                  />
-                </div>
-                <div className="text-xs">
-                  <label className="text-[10.5px] text-[#6b7280] block mb-1">执行步骤与输出规范（Markdown）</label>
-                  <textarea
-                    rows={6}
-                    value={editingSkill.body}
-                    onChange={(e) => setEditingSkill({ ...editingSkill, body: e.target.value })}
-                    className="w-full rounded-xl border border-[#d6dae1] bg-white px-3 py-2 font-mono text-[11.5px] leading-relaxed outline-none focus:border-[#d95d39]"
-                  />
-                </div>
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    disabled={savingSkill}
-                    onClick={() => void saveSkillDraft()}
-                    className="px-4 py-1.5 rounded-xl bg-[#d95d39] hover:bg-[#e56a46] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {savingSkill ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                    保存 SKILL.md
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-3">
-              {skills.map((sk) => (
-                <div
-                  key={sk.id}
-                  className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
-                    sk.enabled ? 'border-[#e6e8ed] bg-white' : 'border-[#eceef2] bg-[#fafbfc] opacity-75'
-                  }`}
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[13.5px] font-bold text-[#141416] truncate">{sk.name}</span>
-                          {sk.builtIn && (
-                            <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#fff5eb] text-[#c2410c] font-medium shrink-0">
-                              预装
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[10.5px] font-mono text-[#9ca3af]">{sk.id}/SKILL.md</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void toggleSkillEnabled(sk)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer ${
-                          sk.enabled
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-[#f3f4f6] text-[#6b7280]'
-                        }`}
-                      >
-                        {sk.enabled ? '已启用' : '已暂停'}
-                      </button>
-                    </div>
-
-                    <p className="text-[12px] text-[#4b5563] leading-relaxed">{sk.description}</p>
-
-                    {sk.triggers.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {sk.triggers.slice(0, 7).map((tr) => (
-                          <span
-                            key={tr}
-                            className="text-[10px] px-1.5 py-0.5 rounded-md bg-[#f3f4f6] text-[#525866]"
-                          >
-                            #{tr}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-[#f3f4f6]">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setEditingSkill({
-                          id: sk.id,
-                          name: sk.name,
-                          description: sk.description,
-                          triggersText: sk.triggers.join(', '),
-                          enabled: sk.enabled,
-                          body: sk.body,
-                        })
-                      }
-                      className="px-2.5 py-1 rounded-lg bg-[#f7f8fa] hover:bg-[#eceef2] text-[#374151] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
-                    >
-                      <Pencil className="w-3 h-3" />
-                      查看 / 编辑
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void deleteSkillItem(sk.id)}
-                      className="p-1.5 rounded-lg hover:bg-red-50 text-[#9ca3af] hover:text-red-600 cursor-pointer"
-                      title="删除技能"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* ── TAB 4: 定时任务 ──────────────────────────────────── */}
+        {/* ── TAB 2: 定时任务 ──────────────────────────────────── */}
         {section === 'cron' && (
           <div className="flex-1 flex flex-col min-h-0 p-6 gap-5 overflow-y-auto">
             <header className="pb-3 border-b border-[#eceef2]">
@@ -1310,46 +1052,287 @@ export function WorkbenchView() {
           </div>
         )}
 
-        {/* ── TAB 5: 空间与文件整理 (LBM + 办公整理 Skill) ──────── */}
-        {section === 'files' && <FilesPanel />}
+        {/* ── TAB 3: 空间与文件整理 (目录整理 + 桌面便签与LBM检索) ── */}
+        {section === 'files' && (
+          <FilesPanel
+            notes={notes}
+            lbmSummary={status?.lbm.summary}
+            onCreateNote={createDesktopNote}
+            onToggleNoteVisible={toggleNoteVisible}
+            onDeleteNote={deleteNote}
+          />
+        )}
 
-        {/* ── TAB 6: 公众号阅读库 (dsh-search wechat) ──────────── */}
+        {/* ── TAB 4: 微信中心 (公众号阅读 + 聊天沉淀日报) ──────────── */}
         {section === 'wechat' && <WechatPanel onCountChange={setWechatCount} />}
+
+        {/* ── TAB 5: 旅行看板 & 免费高德地图 ─────────────────────── */}
+        {section === 'travel' && <TravelPanel onCountChange={setTripsCount} />}
 
         {/* ── TAB 7: 主人画像与成长数字分身（最底部入口） ───────── */}
         {section === 'profile' && <ProfilePanel onProfileUpdated={() => void refreshAll()} />}
 
-        {/* ── TAB 8: AI 模型与 MCP 配置 ────────────────────────── */}
+        {/* ── TAB 6: AI 模型、MCP 与生活技能包 ───────────────────── */}
         {section === 'ai' && (
           <div className="flex-1 flex flex-col min-h-0 p-6 gap-5 overflow-y-auto">
-            <header className="flex items-center justify-between pb-3 border-b border-[#eceef2]">
-              <div>
-                <h1 className="text-[17px] font-bold">AI 大脑配置 &amp; MCP 能力中心</h1>
-                <p className="text-[12px] text-[#6b7280] mt-0.5">
-                  按从上到下顺序自动故障转移 · 配置仅存于 <span className="font-mono text-[#141416]">~/.xiaohulu/config.json</span>
+            <header className="flex items-center justify-between pb-3 border-b border-[#eceef2] gap-3">
+              <div className="min-w-0">
+                <h1 className="text-[17px] font-bold">AI 模型、MCP 能力 &amp; 生活技能包</h1>
+                <p className="text-[12px] text-[#6b7280] mt-0.5 truncate">
+                  {aiSubTab === 'models' ? (
+                    <>
+                      按从上到下顺序自动故障转移 · 配置仅存于{' '}
+                      <span className="font-mono text-[#141416]">~/.xiaohulu/config.json</span>
+                    </>
+                  ) : (
+                    <>
+                      命中关键词自动注入工作流规范 · 放进{' '}
+                      <span className="font-mono text-[#141416]">{skillsDir || '~/.xiaohulu/skills'}</span> 即可生效
+                    </>
+                  )}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={discovering}
-                  onClick={() => void discoverLocal()}
-                  className="px-3 py-1.5 rounded-xl border border-[#d6dae1] bg-white hover:bg-[#f7f8fa] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                >
-                  {discovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 text-[#d95d39]" />}
-                  探测本机 Ollama
-                </button>
-                <button
-                  type="button"
-                  disabled={savingConfig}
-                  onClick={() => void saveProviders()}
-                  className="px-4 py-1.5 rounded-xl bg-[#d95d39] hover:bg-[#e56a46] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  {savingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                  保存配置
-                </button>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1 bg-[#f3f4f6] p-1 rounded-xl text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab('models')}
+                    className={`px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors ${
+                      aiSubTab === 'models' ? 'bg-white text-[#141416] shadow-xs font-semibold' : 'text-[#525866]'
+                    }`}
+                  >
+                    模型与 MCP 配置
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab('skills')}
+                    className={`px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors ${
+                      aiSubTab === 'skills' ? 'bg-white text-[#141416] shadow-xs font-semibold' : 'text-[#525866]'
+                    }`}
+                  >
+                    生活技能包 ({skills.filter((s) => s.enabled).length})
+                  </button>
+                </div>
+
+                {aiSubTab === 'models' ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={discovering}
+                      onClick={() => void discoverLocal()}
+                      className="px-3 py-1.5 rounded-xl border border-[#d6dae1] bg-white hover:bg-[#f7f8fa] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {discovering ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5 text-[#d95d39]" />
+                      )}
+                      探测 Ollama
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingConfig}
+                      onClick={() => void saveProviders()}
+                      className="px-4 py-1.5 rounded-xl bg-[#d95d39] hover:bg-[#e56a46] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {savingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                      保存配置
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {skillsDir && (
+                      <button
+                        type="button"
+                        onClick={() => void api.openExternal(skillsDir)}
+                        className="px-3 py-1.5 rounded-xl border border-[#d6dae1] bg-white hover:bg-[#f7f8fa] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5 text-[#6b7280]" />
+                        打开目录
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingSkill({
+                          name: '',
+                          description: '',
+                          triggersText: '',
+                          enabled: true,
+                          body: '当用户提到相关问题时：\n1. 先调用必要工具查实时数据。\n2. 用清晰的要点或对比表格输出结论。',
+                        })
+                      }
+                      className="px-3.5 py-1.5 rounded-xl bg-[#d95d39] hover:bg-[#e56a46] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      新建技能
+                    </button>
+                  </>
+                )}
               </div>
             </header>
+
+            {aiSubTab === 'skills' ? (
+              <div className="space-y-4">
+                {skillMsg && (
+                  <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium">
+                    {skillMsg}
+                  </div>
+                )}
+
+                {editingSkill && (
+                  <div className="rounded-2xl border border-[#fed7aa] bg-[#fffaf5] p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="text-xs font-bold text-[#9a3412]">
+                        {editingSkill.id ? `编辑技能：${editingSkill.name}` : '新建零代码技能（自动生成 SKILL.md）'}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingSkill(null)}
+                        className="text-xs text-[#6b7280] hover:text-[#141416] cursor-pointer"
+                      >
+                        取消
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      <div>
+                        <label className="text-[10.5px] text-[#6b7280] block mb-1">技能名称</label>
+                        <input
+                          type="text"
+                          value={editingSkill.name}
+                          onChange={(e) => setEditingSkill({ ...editingSkill, name: e.target.value })}
+                          placeholder="例如：租房避坑清单 / 旅行行程规划"
+                          className="w-full rounded-lg border border-[#d6dae1] bg-white px-2.5 py-1.5 outline-none focus:border-[#d95d39]"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10.5px] text-[#6b7280] block mb-1">触发关键词（逗号分隔）</label>
+                        <input
+                          type="text"
+                          value={editingSkill.triggersText}
+                          onChange={(e) => setEditingSkill({ ...editingSkill, triggersText: e.target.value })}
+                          placeholder="例如：租房, 看房, 搬家, 押金"
+                          className="w-full rounded-lg border border-[#d6dae1] bg-white px-2.5 py-1.5 outline-none focus:border-[#d95d39]"
+                        />
+                      </div>
+                    </div>
+                    <div className="text-xs">
+                      <label className="text-[10.5px] text-[#6b7280] block mb-1">一句话简介</label>
+                      <input
+                        type="text"
+                        value={editingSkill.description}
+                        onChange={(e) => setEditingSkill({ ...editingSkill, description: e.target.value })}
+                        placeholder="这个技能在什么时候派上用场、会输出什么结构？"
+                        className="w-full rounded-lg border border-[#d6dae1] bg-white px-2.5 py-1.5 outline-none focus:border-[#d95d39]"
+                      />
+                    </div>
+                    <div className="text-xs">
+                      <label className="text-[10.5px] text-[#6b7280] block mb-1">执行步骤与输出规范（Markdown）</label>
+                      <textarea
+                        rows={6}
+                        value={editingSkill.body}
+                        onChange={(e) => setEditingSkill({ ...editingSkill, body: e.target.value })}
+                        className="w-full rounded-xl border border-[#d6dae1] bg-white px-3 py-2 font-mono text-[11.5px] leading-relaxed outline-none focus:border-[#d95d39]"
+                      />
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={savingSkill}
+                        onClick={() => void saveSkillDraft()}
+                        className="px-4 py-1.5 rounded-xl bg-[#d95d39] hover:bg-[#e56a46] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {savingSkill ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                        保存 SKILL.md
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3">
+                  {skills.map((sk) => (
+                    <div
+                      key={sk.id}
+                      className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
+                        sk.enabled ? 'border-[#e6e8ed] bg-white' : 'border-[#eceef2] bg-[#fafbfc] opacity-75'
+                      }`}
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[13.5px] font-bold text-[#141416] truncate">{sk.name}</span>
+                              {sk.builtIn && (
+                                <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#fff5eb] text-[#c2410c] font-medium shrink-0">
+                                  预装
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10.5px] font-mono text-[#9ca3af]">{sk.id}/SKILL.md</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void toggleSkillEnabled(sk)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer ${
+                              sk.enabled
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-[#f3f4f6] text-[#6b7280]'
+                            }`}
+                          >
+                            {sk.enabled ? '已启用' : '已暂停'}
+                          </button>
+                        </div>
+
+                        <p className="text-[12px] text-[#4b5563] leading-relaxed">{sk.description}</p>
+
+                        {sk.triggers.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {sk.triggers.slice(0, 7).map((tr) => (
+                              <span
+                                key={tr}
+                                className="text-[10px] px-1.5 py-0.5 rounded-md bg-[#f3f4f6] text-[#525866]"
+                              >
+                                #{tr}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-[#f3f4f6]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingSkill({
+                              id: sk.id,
+                              name: sk.name,
+                              description: sk.description,
+                              triggersText: sk.triggers.join(', '),
+                              enabled: sk.enabled,
+                              body: sk.body,
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-[#f7f8fa] hover:bg-[#eceef2] text-[#374151] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          查看 / 编辑
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void deleteSkillItem(sk.id)}
+                          className="p-1.5 rounded-lg hover:bg-red-50 text-[#9ca3af] hover:text-red-600 cursor-pointer"
+                          title="删除技能"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <>
 
             {configMsg && (
               <div className="px-3.5 py-2 rounded-xl bg-[#fff5eb] border border-[#fed7aa] text-xs text-[#9a3412] font-medium">
@@ -1719,24 +1702,24 @@ export function WorkbenchView() {
                 </div>
               )}
 
-              {/* Optional Enhanced Weather (QWeather) & News (NewsNow) Sources */}
+              {/* Optional Enhanced Weather (QWeather), News (NewsNow) & Map (Amap) Sources */}
               <div className="rounded-2xl border border-[#e5e7eb] bg-[#fcfcfd] p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <CloudSun className="w-4 h-4 text-[#d95d39]" />
                     <div>
                       <div className="text-[13px] font-bold text-[#141416]">
-                        天气与新闻增强源（完全可选）
+                        天气、新闻与高德地图增强源（完全可选 · 个人免费）
                       </div>
                       <div className="text-[11px] text-[#6b7280]">
-                        不填也能直接用 Open-Meteo + AQI + 13 个国内热榜/RSS；选填后解锁中国官方气象预警、生活指数与财联社/华尔街见闻快讯
+                        选填和风天气解锁气象预警；选填 NewsNow 解锁财联社/华尔街见闻；选填高德免费 Web Key 解锁 15万次/月路线耗时与 5千次/月地点坐标
                       </div>
                     </div>
                   </div>
                   <button
                     type="button"
                     disabled={savingExtras}
-                    onClick={() => void saveExtrasConfig(false)}
+                    onClick={() => void saveExtrasConfig()}
                     className="px-3.5 py-1.5 rounded-xl bg-[#d95d39] hover:bg-[#e56a46] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
                   >
                     {savingExtras ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
@@ -1750,14 +1733,47 @@ export function WorkbenchView() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-2.5 text-xs">
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[10.5px] text-[#6b7280]">高德地图 Web 服务 API Key（个人实名免费）</label>
+                      {extras?.amapHasKey && (
+                        <button
+                          type="button"
+                          onClick={() => void saveExtrasConfig('amap')}
+                          className="text-[10px] text-[#9ca3af] hover:text-red-600 cursor-pointer"
+                        >
+                          清除
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="password"
+                      value={amapKeyDraft}
+                      onChange={(e) => setAmapKeyDraft(e.target.value)}
+                      placeholder={
+                        extras?.amapHasKey ? `已存 ${extras.amapKeyMasked}（留空保持）` : '去 lbs.amap.com 申请 Web 服务 Key'
+                      }
+                      className="w-full rounded-lg border border-[#d6dae1] bg-white px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[#d95d39]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10.5px] text-[#6b7280] block mb-1">NewsNow 实例地址（选填）</label>
+                    <input
+                      type="text"
+                      value={newsnowDraft}
+                      onChange={(e) => setNewsnowDraft(e.target.value)}
+                      placeholder="如 https://newsnow.busiyi.world"
+                      className="w-full rounded-lg border border-[#d6dae1] bg-white px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[#d95d39]"
+                    />
+                  </div>
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="text-[10.5px] text-[#6b7280]">和风天气 QWeather API Key</label>
                       {extras?.qweatherHasKey && (
                         <button
                           type="button"
-                          onClick={() => void saveExtrasConfig(true)}
+                          onClick={() => void saveExtrasConfig('qw')}
                           className="text-[10px] text-[#9ca3af] hover:text-red-600 cursor-pointer"
                         >
                           清除
@@ -1784,19 +1800,11 @@ export function WorkbenchView() {
                       className="w-full rounded-lg border border-[#d6dae1] bg-white px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[#d95d39]"
                     />
                   </div>
-                  <div>
-                    <label className="text-[10.5px] text-[#6b7280] block mb-1">NewsNow 实例地址（选填）</label>
-                    <input
-                      type="text"
-                      value={newsnowDraft}
-                      onChange={(e) => setNewsnowDraft(e.target.value)}
-                      placeholder="如 https://newsnow.busiyi.world"
-                      className="w-full rounded-lg border border-[#d6dae1] bg-white px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[#d95d39]"
-                    />
-                  </div>
                 </div>
               </div>
             </section>
+              </>
+            )}
           </div>
         )}
       </main>

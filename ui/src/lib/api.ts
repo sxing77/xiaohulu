@@ -247,6 +247,80 @@ export interface WechatSearchHit {
   engine: string;
 }
 
+export interface WechatBridgeConfig {
+  sourceId: string;
+  dbRoot: string;
+  scope: string;
+  mode: string;
+  lbmBin: string;
+  cleanupOldSnapshots: boolean;
+  privacy: {
+    allowChats: string[];
+    allowAllChats: boolean;
+    denyChats: string[];
+    syncFavorites: boolean;
+    syncPending: boolean;
+    syncMoments: boolean;
+    historyLimitPerChat: number;
+    favoritesLimit: number;
+    pendingSince: string;
+    redactSensitive: boolean;
+  };
+  images: {
+    enabled: boolean;
+    strategy: 'A' | 'B';
+    mediaDir: string;
+    maxEdge: number;
+    webpQuality: number;
+    minOcrChars: number;
+    limitPerChat: number;
+  };
+}
+
+export interface WechatStandardEvent {
+  id: string;
+  date: string;
+  time: string;
+  chat: string;
+  sender: string;
+  kind: string;
+  summary: string;
+  body?: string;
+  items?: string[];
+  url?: string;
+  ocrText?: string;
+  mediaPath?: string;
+}
+
+export interface WechatDailyReport {
+  id: string;
+  date: string;
+  title: string;
+  markdown: string;
+  eventsCount: number;
+  createdAt: string;
+  syncedToLbm: boolean;
+}
+
+export interface WechatVaultStatusResponse {
+  installed: boolean;
+  bridgeDir: string;
+  python?: string;
+  zstandard?: boolean;
+  pillow?: boolean;
+  vaultCliReady?: boolean;
+  lbmReady?: boolean;
+  latestSnapshot?: string | null;
+  lastSyncAt?: string | null;
+  totalSynced?: number;
+  totalImagesArchived?: number;
+  todayEventsCount?: number;
+  config?: WechatBridgeConfig;
+  todayEvents: WechatStandardEvent[];
+  reports: WechatDailyReport[];
+  error?: string;
+}
+
 export interface DshSearchConfigView {
   configPath: string;
   order: string[];
@@ -258,6 +332,86 @@ export interface ExtrasConfigView {
   qweatherKeyMasked: string;
   qweatherHost: string;
   newsnowBaseUrl: string;
+  amapHasKey: boolean;
+  amapKeyMasked: string;
+}
+
+export interface DailyDigestItem {
+  id: string;
+  date: string;
+  time: string;
+  question: string;
+  shortSummary: string;
+  answer: string;
+  route: string;
+  createdAt: number;
+}
+
+export type StopCategory = 'sight' | 'food' | 'hotel' | 'shop' | 'transport';
+
+export interface TripStop {
+  id: string;
+  time: string;
+  name: string;
+  category: StopCategory;
+  duration: string;
+  transitToNext?: string;
+  costEstimate: number;
+  tip: string;
+  mapUrl: string;
+  done?: boolean;
+}
+
+export interface TripDay {
+  day: number;
+  title: string;
+  subtitle: string;
+  stops: TripStop[];
+}
+
+export interface TripPlan {
+  id: string;
+  destination: string;
+  daysCount: number;
+  budget: number;
+  companions: string;
+  style: string;
+  summary: string;
+  weatherOverview: string;
+  amapEnriched: boolean;
+  budgetBreakdown: {
+    lodging: number;
+    food: number;
+    transport: number;
+    tickets: number;
+  };
+  wishlist: TripStop[];
+  days: TripDay[];
+  packingChecklist: Array<{ id: string; text: string; done: boolean }>;
+  pitfalls: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AmapPoi {
+  name: string;
+  address: string;
+  city: string;
+  location: string;
+  type: string;
+  rating?: string;
+  cost?: string;
+  mapUrl: string;
+}
+
+export interface AmapRouteResult {
+  originName: string;
+  destName: string;
+  distanceKm: number;
+  durationMin: number;
+  taxiCost?: number;
+  mode: 'driving' | 'walking';
+  navUrl: string;
 }
 
 export interface StatusResponse {
@@ -271,6 +425,8 @@ export interface StatusResponse {
   notesCount: number;
   skillsCount?: number;
   wechatCount?: number;
+  tripsCount?: number;
+  todayDigestsCount?: number;
   profileLevel?: number;
 }
 
@@ -494,11 +650,66 @@ export const api = {
     keepQweatherKey?: boolean;
     qweatherHost?: string;
     newsnowBaseUrl?: string;
+    amapApiKey?: string | null;
+    keepAmapKey?: boolean;
   }) =>
     req<{ ok: boolean; extras: ExtrasConfigView }>('/api/extras', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  // Daily Valuable Search Digests
+  getTodayDigests: () => req<{ date: string; items: DailyDigestItem[] }>('/api/digests/today'),
+  archiveClearDigests: () =>
+    req<{ ok: boolean; count: number; output: string }>('/api/digests/archive-clear', {
+      method: 'POST',
+    }),
+  deleteDigest: (id: string) =>
+    req<{ ok: boolean; date: string; items: DailyDigestItem[] }>(
+      `/api/digests/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+  // Travel Kanban Board & Free Amap Map
+  listTrips: () => req<{ items: TripPlan[] }>('/api/travel/trips'),
+  generateTrip: (payload: {
+    destination: string;
+    daysCount: number;
+    budget: number;
+    companions: string;
+    style: string;
+  }) =>
+    req<{ ok: boolean; trip: TripPlan; items: TripPlan[] }>('/api/travel/plan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateTrip: (id: string, patch: Partial<TripPlan>) =>
+    req<{ ok: boolean; trip: TripPlan; items: TripPlan[] }>(
+      `/api/travel/trips/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      },
+    ),
+  deleteTrip: (id: string) =>
+    req<{ ok: boolean; items: TripPlan[] }>(`/api/travel/trips/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  exportTripHtml: (id: string) =>
+    req<{ ok: boolean; path: string }>(`/api/travel/trips/${encodeURIComponent(id)}/export`, {
+      method: 'POST',
+    }),
+  amapPoi: (query: string, city?: string) =>
+    req<{ ok: boolean; pois: AmapPoi[]; missingKey?: boolean; error?: string }>('/api/amap/poi', {
+      method: 'POST',
+      body: JSON.stringify({ query, city }),
+    }),
+  amapRoute: (origin: string, destination: string, city?: string, mode: 'driving' | 'walking' = 'driving') =>
+    req<{ ok: boolean; route?: AmapRouteResult; missingKey?: boolean; error?: string }>(
+      '/api/amap/route',
+      {
+        method: 'POST',
+        body: JSON.stringify({ origin, destination, city, mode }),
+      },
+    ),
   // Master Persona & Avatar
   getProfile: () => req<{ profile: MasterProfile; catalog: GearCatalogItem[] }>('/api/profile'),
   patchProfile: (patch: Omit<Partial<MasterProfile>, 'avatar'> & { avatar?: Partial<AvatarConfig> }) =>
@@ -581,6 +792,35 @@ export const api = {
     req<{ ok: boolean; output: string; items: WechatArticleMeta[] }>(
       `/api/wechat/articles/${encodeURIComponent(id)}/sync-lbm`,
       { method: 'POST' },
+    ),
+  // WeChat Local Vault & Daily Report
+  getWechatVaultStatus: () => req<WechatVaultStatusResponse>('/api/wechat-vault/status'),
+  discoverWechatAccounts: () =>
+    req<{ ok: boolean; stdout: string; stderr: string; data?: unknown }>('/api/wechat-vault/discover', {
+      method: 'POST',
+    }),
+  saveWechatVaultConfig: (patch: Partial<WechatBridgeConfig>) =>
+    req<{ ok: boolean; config?: WechatBridgeConfig; error?: string }>('/api/wechat-vault/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  syncWechatVault: (opts?: { dryRun?: boolean; skipCapture?: boolean }) =>
+    req<{ ok: boolean; stats?: Record<string, number>; error?: string }>('/api/wechat-vault/sync', {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+  generateWechatReport: (date?: string) =>
+    req<{ ok: boolean; report: WechatDailyReport; reports: WechatDailyReport[] }>(
+      '/api/wechat-vault/report/generate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ date }),
+      },
+    ),
+  deleteWechatReport: (id: string) =>
+    req<{ ok: boolean; reports: WechatDailyReport[] }>(
+      `/api/wechat-vault/reports/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
     ),
 };
 

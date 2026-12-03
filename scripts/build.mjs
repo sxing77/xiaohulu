@@ -43,7 +43,6 @@ const serverCfg = {
 function locateDshSearchEntry() {
   const candidates = [
     process.env.DSH_SEARCH_MCP_PATH,
-    'D:\\giteeWorkspace\\dsh-search\\mcp\\server.mjs',
     path.resolve(root, '..', 'dsh-search', 'mcp', 'server.mjs'),
   ].filter(Boolean);
   return candidates.find((p) => existsSync(p)) ?? null;

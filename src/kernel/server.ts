@@ -42,6 +42,10 @@ import {
   type FolderBookmark,
 } from './files.js';
 import { WechatStore } from './wechat.js';
+import { WechatVaultService, type WechatBridgeConfig } from './wechat-vault.js';
+import { DailyDigestStore } from './daily-digest.js';
+import { TravelStore, type GenerateTripRequest, type TripPlan } from './travel.js';
+import { amapPlanRoute, amapSearchPoi } from '../capabilities/amap.js';
 import { BackgroundScheduler } from './scheduler.js';
 
 const DSH_KEY_META: Array<{
@@ -159,7 +163,7 @@ async function buildDshSearchView() {
 
 const PORT = Number(process.env.XIAOHULU_PORT || 17865);
 const HOST = '127.0.0.1';
-const KERNEL_VERSION = '2.1.3';
+const KERNEL_VERSION = '2.3.1';
 
 /** Safe logging — swallows EPIPE when launched detached from a closed terminal. */
 function log(...args: unknown[]): void {
@@ -305,6 +309,15 @@ async function main() {
   const wechatStore = new WechatStore(homeDir);
   await wechatStore.load();
 
+  const wechatVault = new WechatVaultService(homeDir);
+  await wechatVault.load();
+
+  const dailyDigestStore = new DailyDigestStore(homeDir);
+  await dailyDigestStore.load();
+
+  const travelStore = new TravelStore(homeDir);
+  await travelStore.load();
+
   /** Shared helper to run Master Persona evolution using live LBM + notes + WeChat + MemoryStore. */
   async function runPersonaEvolution(trigger: 'init' | 'manual' | 'auto-18:00') {
     const lbmSample = await lbmSampleForProfile();
@@ -396,6 +409,8 @@ async function main() {
           notesCount: notesStore.list().length,
           skillsCount: kernel.skills.list().filter((s) => s.enabled).length,
           wechatCount: wechatStore.list().length,
+          tripsCount: travelStore.list().length,
+          todayDigestsCount: (await dailyDigestStore.listToday()).items.length,
           profileLevel: kernel.profile.get().level,
         });
       }
@@ -440,6 +455,8 @@ async function main() {
           if (response.result.answer && response.route !== 'fallback') {
             const archiveText = `[小葫芦问答]\n问：${raw}\n答：${response.result.answer}`;
             void lbmIngestNote(archiveText, 'chat');
+            void dailyDigestStore.recordIfValuable(raw, response.result.answer, response.route, kernel.llmClient);
+            void wechatStore.captureFromAgentResponse(raw, response.result.data, mcpBridge, kernel.llmClient);
           }
         } catch (err) {
           sendEvent({ type: 'error', message: (err as Error).message });
@@ -465,10 +482,12 @@ async function main() {
 
         const response = await kernel.handle(fullPrompt);
 
-        // Background archive into LBM (letting LBM decide vault/drawer cleanly)
+        // Background archive into LBM + Today Digest + WeChat Auto-Capture
         if (response.result.answer && response.route !== 'fallback') {
           const archiveText = `[小葫芦问答]\n问：${raw}\n答：${response.result.answer}`;
           void lbmIngestNote(archiveText, 'chat');
+          void dailyDigestStore.recordIfValuable(raw, response.result.answer, response.route, kernel.llmClient);
+          void wechatStore.captureFromAgentResponse(raw, response.result.data, mcpBridge, kernel.llmClient);
         }
 
         return sendJson(res, 200, response);
@@ -658,7 +677,7 @@ async function main() {
         });
       }
 
-      // ── Optional Enhanced Sources (QWeather & NewsNow) ──────
+      // ── Optional Enhanced Sources (QWeather, NewsNow & Amap) ──
       if (req.method === 'GET' && pathname === '/api/extras') {
         const ext = await loadExtras(homeDir);
         return sendJson(res, 200, {
@@ -666,6 +685,8 @@ async function main() {
           qweatherKeyMasked: maskKey(ext.qweatherApiKey),
           qweatherHost: ext.qweatherHost || 'devapi.qweather.com',
           newsnowBaseUrl: ext.newsnowBaseUrl || '',
+          amapHasKey: Boolean(ext.amapApiKey),
+          amapKeyMasked: maskKey(ext.amapApiKey),
         });
       }
 
@@ -675,6 +696,8 @@ async function main() {
           keepQweatherKey?: boolean;
           qweatherHost?: string;
           newsnowBaseUrl?: string;
+          amapApiKey?: string | null;
+          keepAmapKey?: boolean;
         }>(req);
         const cur = await loadExtras(homeDir);
         let qweatherApiKey = cur.qweatherApiKey;
@@ -686,11 +709,21 @@ async function main() {
           qweatherApiKey = undefined;
         }
 
+        let amapApiKey = cur.amapApiKey;
+        if (body.amapApiKey === null) {
+          amapApiKey = undefined;
+        } else if (typeof body.amapApiKey === 'string' && body.amapApiKey.trim()) {
+          amapApiKey = body.amapApiKey.trim();
+        } else if (body.keepAmapKey === false) {
+          amapApiKey = undefined;
+        }
+
         await saveExtras(
           {
             qweatherApiKey,
             qweatherHost: body.qweatherHost?.trim() || cur.qweatherHost,
             newsnowBaseUrl: body.newsnowBaseUrl !== undefined ? body.newsnowBaseUrl.trim() : cur.newsnowBaseUrl,
+            amapApiKey,
           },
           homeDir,
         );
@@ -702,8 +735,89 @@ async function main() {
             qweatherKeyMasked: maskKey(updated.qweatherApiKey),
             qweatherHost: updated.qweatherHost || 'devapi.qweather.com',
             newsnowBaseUrl: updated.newsnowBaseUrl || '',
+            amapHasKey: Boolean(updated.amapApiKey),
+            amapKeyMasked: maskKey(updated.amapApiKey),
           },
         });
+      }
+
+      // ── Daily Valuable Search Digests (Daily Rollover -> LBM) ──
+      if (req.method === 'GET' && pathname === '/api/digests/today') {
+        return sendJson(res, 200, await dailyDigestStore.listToday());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/digests/archive-clear') {
+        const out = await dailyDigestStore.archiveAndClear();
+        return sendJson(res, 200, out);
+      }
+
+      const digestMatch = pathname.match(/^\/api\/digests\/([^/]+)$/);
+      if (digestMatch && req.method === 'DELETE') {
+        const id = decodeURIComponent(digestMatch[1]!);
+        const ok = await dailyDigestStore.remove(id);
+        return sendJson(res, 200, { ok, ...(await dailyDigestStore.listToday()) });
+      }
+
+      // ── Travel Kanban Board & Free Amap Map Endpoints ───────
+      if (req.method === 'GET' && pathname === '/api/travel/trips') {
+        return sendJson(res, 200, { items: travelStore.list() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/travel/plan') {
+        const body = await readBody<Partial<GenerateTripRequest>>(req);
+        const travelSkill = kernel.skills.list().find((s) => s.id === 'travel-planner')?.body;
+        const trip = await travelStore.generate(
+          {
+            destination: String(body.destination ?? ''),
+            daysCount: Number(body.daysCount ?? 3),
+            budget: Number(body.budget ?? 2500),
+            companions: String(body.companions ?? '两人/自由行'),
+            style: String(body.style ?? '顺路慢逛 + 地道美食'),
+          },
+          kernel.llmClient,
+          travelSkill,
+        );
+        return sendJson(res, 200, { ok: true, trip, items: travelStore.list() });
+      }
+
+      const tripExportMatch = pathname.match(/^\/api\/travel\/trips\/([^/]+)\/export$/);
+      if (tripExportMatch && req.method === 'POST') {
+        const id = decodeURIComponent(tripExportMatch[1]!);
+        const out = await travelStore.exportHtml(id);
+        return sendJson(res, 200, out);
+      }
+
+      const tripItemMatch = pathname.match(/^\/api\/travel\/trips\/([^/]+)$/);
+      if (tripItemMatch) {
+        const id = decodeURIComponent(tripItemMatch[1]!);
+        if (req.method === 'PUT') {
+          const body = await readBody<Partial<TripPlan>>(req);
+          const trip = await travelStore.update(id, body);
+          return trip
+            ? sendJson(res, 200, { ok: true, trip, items: travelStore.list() })
+            : sendJson(res, 404, { error: '行程不存在' });
+        }
+        if (req.method === 'DELETE') {
+          const ok = await travelStore.remove(id);
+          return sendJson(res, 200, { ok, items: travelStore.list() });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/amap/poi') {
+        const body = await readBody<{ query?: string; city?: string; limit?: number }>(req);
+        const out = await amapSearchPoi(body.query ?? '', body.city, body.limit ?? 8);
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/amap/route') {
+        const body = await readBody<{
+          origin?: string;
+          destination?: string;
+          city?: string;
+          mode?: 'driving' | 'walking';
+        }>(req);
+        const out = await amapPlanRoute(body.origin ?? '', body.destination ?? '', body.city, body.mode ?? 'driving');
+        return sendJson(res, 200, out);
       }
 
       // ── Zero-Code SKILL.md Management ───────────────────────
@@ -828,6 +942,52 @@ async function main() {
         if (!body.path?.trim()) return sendJson(res, 400, { ok: false, output: '缺少路径' });
         const out = await lbmLinkDirectory(body.path.trim());
         return sendJson(res, 200, out);
+      }
+
+      // ── WeChat Local Vault & Daily Report (via decoupled wechat-lbm-bridge) ──
+      if (req.method === 'GET' && pathname === '/api/wechat-vault/status') {
+        const [st, evs] = await Promise.all([wechatVault.getStatus(), wechatVault.getEvents()]);
+        return sendJson(res, 200, {
+          ...st,
+          todayEvents: evs.items.slice(0, 40),
+          reports: wechatVault.listReports(),
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/wechat-vault/discover') {
+        const out = await wechatVault.discover();
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'PUT' && pathname === '/api/wechat-vault/config') {
+        const body = await readBody<Partial<WechatBridgeConfig>>(req);
+        const out = await wechatVault.saveConfig(body);
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/wechat-vault/sync') {
+        const body = await readBody<{ dryRun?: boolean; skipCapture?: boolean }>(req);
+        const out = await wechatVault.runSync(body);
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/wechat-vault/report/generate') {
+        const body = await readBody<{ date?: string }>(req);
+        const wxSkill = kernel.skills.list().find((s) => s.id === 'wechat-review')?.body;
+        const report = await wechatVault.generateDailyReport(
+          body.date,
+          kernel.llmClient,
+          wechatStore.list(),
+          wxSkill,
+        );
+        return sendJson(res, 200, { ok: true, report, reports: wechatVault.listReports() });
+      }
+
+      const wxReportMatch = pathname.match(/^\/api\/wechat-vault\/reports\/([^/]+)$/);
+      if (wxReportMatch && req.method === 'DELETE') {
+        const id = decodeURIComponent(wxReportMatch[1]!);
+        const ok = await wechatVault.deleteReport(id);
+        return sendJson(res, 200, { ok, reports: wechatVault.listReports() });
       }
 
       // ── WeChat Official Account Reader (via dsh-search MCP) ─

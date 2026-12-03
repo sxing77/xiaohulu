@@ -31,6 +31,7 @@ import { weatherCapability } from '../capabilities/weather.js';
 import { timeCapability } from '../capabilities/time.js';
 import { newsCapability } from '../capabilities/news.js';
 import { localFileCapability } from '../capabilities/local-file.js';
+import { amapCapability } from '../capabilities/amap.js';
 import { createMemoryCapability } from '../capabilities/memory.js';
 import { lbmSearchCapability } from '../capabilities/lbm-memory.js';
 import { createClipboardCapability, ClipStore } from '../capabilities/clipboard.js';
@@ -153,6 +154,7 @@ export class Kernel {
       timeCapability,
       weatherCapability,
       newsCapability,
+      amapCapability,
       localFileCapability,
       createClipboardCapability(this.clipboard),
       createMemoryCapability(this.memory),

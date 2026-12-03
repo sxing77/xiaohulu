@@ -41,6 +41,8 @@ export interface CompleteOptions {
   maxTokens?: number;
   signal?: AbortSignal;
   tools?: ToolSpec[];
+  /** 请求模型严格返回合法 JSON 对象（不兼容的本机端点会自动降级重试） */
+  jsonMode?: boolean;
   /** 返回原始 message（含 tool_calls），用于工具循环 */
   raw?: boolean;
 }
@@ -190,14 +192,29 @@ export class LLMClient {
       body.tools = opts.tools;
       body.tool_choice = 'auto';
     }
+    if (opts.jsonMode) {
+      body.response_format = { type: 'json_object' };
+    }
 
     let json: any;
     try {
       json = await this.post(body, opts.signal);
     } catch (err) {
-      // 记录最后一次失败，供降级逻辑判断
-      (this as any).lastError = (err as Error).message;
-      throw err;
+      // 部分本机或旧版兼容端点不支持 response_format，遇 400/422 自动回退纯文本重试一次
+      const status = (err as any)?.status;
+      if (opts.jsonMode && (status === 400 || status === 422)) {
+        delete body.response_format;
+        try {
+          json = await this.post(body, opts.signal);
+        } catch (retryErr) {
+          (this as any).lastError = (retryErr as Error).message;
+          throw retryErr;
+        }
+      } else {
+        // 记录最后一次失败，供降级逻辑判断
+        (this as any).lastError = (err as Error).message;
+        throw err;
+      }
     }
     (this as any).lastError = null;
 

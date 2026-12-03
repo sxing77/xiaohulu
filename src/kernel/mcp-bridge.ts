@@ -1,7 +1,7 @@
 /**
  * Zero-dependency JSON-RPC 2.0 MCP stdio bridge.
  *
- * Reads `~/.xiaohulu/mcp.json` (plus auto-mounts `D:\giteeWorkspace\dsh-search\mcp\server.mjs`
+ * Reads `~/.xiaohulu/mcp.json` (plus auto-mounts bundled `dist/mcp/dsh-search.mjs`
  * when present) and registers every discovered MCP tool as a `Capability` inside
  * Xiaohulu's `CapabilityRegistry` so the Agent can invoke external MCP tools seamlessly.
  */
@@ -232,8 +232,8 @@ function locateBundledDshSearch(): string | null {
     path.resolve(__dirname, '..', 'mcp', 'dsh-search.mjs'),
     path.resolve(process.cwd(), 'dist', 'mcp', 'dsh-search.mjs'),
     // Fallback: sibling dev repository if running unbundled via tsx
-    'D:\\giteeWorkspace\\dsh-search\\mcp\\server.mjs',
     path.resolve(process.cwd(), '..', 'dsh-search', 'mcp', 'server.mjs'),
+    path.resolve(__dirname, '..', '..', '..', 'dsh-search', 'mcp', 'server.mjs'),
   ].filter((x): x is string => !!x);
 
   for (const p of candidates) {

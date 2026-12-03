@@ -41,10 +41,11 @@ function esCandidates(): string[] {
   list.push(path.resolve(dir, '..', '..', 'bin', 'es.exe'));
   // 相对打包位置：dist/main → 项目根
   list.push(path.resolve(dir, '..', '..', 'bin', 'es.exe'));
-  // 本机已装 Everything 的常见位置
-  list.push('D:\\software\\Everything\\es.exe');
-  list.push('C:\\Program Files\\Everything\\es.exe');
-  list.push('C:\\Program Files (x86)\\Everything\\es.exe');
+  // 本机已装 Everything CLI 的标准位置或环境变量
+  if (process.env.ES_EXE_PATH) list.push(process.env.ES_EXE_PATH);
+  if (process.env.ProgramFiles) list.push(path.join(process.env.ProgramFiles, 'Everything', 'es.exe'));
+  if (process.env['ProgramFiles(x86)']) list.push(path.join(process.env['ProgramFiles(x86)'], 'Everything', 'es.exe'));
+  if (process.env.LOCALAPPDATA) list.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Everything', 'es.exe'));
   return [...new Set(list)];
 }
 

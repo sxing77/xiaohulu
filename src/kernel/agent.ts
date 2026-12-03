@@ -67,6 +67,9 @@ function describeToolAction(capId: string, capName: string, params: Record<strin
   if (capId === 'local-file') {
     return '正在检索本地文件…';
   }
+  if (capId === 'amap-maps') {
+    return params.mode === 'route' ? '正在用高德地图规划路线与耗时…' : '正在用高德地图检索地点…';
+  }
   if (capId === 'lbm-search') {
     const q = params.query ? String(params.query).slice(0, 16) : '';
     return q ? `正在检索 LBM 记忆「${q}」…` : '正在检索 LBM 外挂记忆…';

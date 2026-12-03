@@ -15,6 +15,7 @@ export interface ExtrasConfig {
   qweatherApiKey?: string;
   qweatherHost?: string;
   newsnowBaseUrl?: string;
+  amapApiKey?: string;
 }
 
 export function getExtrasPath(homeDir?: string): string {
@@ -30,6 +31,7 @@ export async function loadExtras(homeDir?: string): Promise<ExtrasConfig> {
       qweatherApiKey: parsed.qweatherApiKey?.trim() || undefined,
       qweatherHost: parsed.qweatherHost?.trim() || undefined,
       newsnowBaseUrl: parsed.newsnowBaseUrl?.trim() || undefined,
+      amapApiKey: parsed.amapApiKey?.trim() || undefined,
     };
   } catch {
     return {};
@@ -43,6 +45,7 @@ export async function saveExtras(cfg: ExtrasConfig, homeDir?: string): Promise<v
     ...(cfg.qweatherApiKey?.trim() ? { qweatherApiKey: cfg.qweatherApiKey.trim() } : {}),
     ...(cfg.qweatherHost?.trim() ? { qweatherHost: cfg.qweatherHost.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '') } : {}),
     ...(cfg.newsnowBaseUrl?.trim() ? { newsnowBaseUrl: cfg.newsnowBaseUrl.trim().replace(/\/+$/, '') } : {}),
+    ...(cfg.amapApiKey?.trim() ? { amapApiKey: cfg.amapApiKey.trim() } : {}),
   };
   await fs.writeFile(file, JSON.stringify(clean, null, 2), 'utf8');
 }
