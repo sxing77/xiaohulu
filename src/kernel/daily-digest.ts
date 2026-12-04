@@ -21,6 +21,8 @@ export interface DailyDigestItem {
   answer: string;
   route: string;
   createdAt: number;
+  hasImage?: boolean;
+  imageName?: string;
 }
 
 interface DigestFile {
@@ -127,12 +129,13 @@ export class DailyDigestStore {
     answer: string,
     route: string,
     llm: LLMClient | null,
+    meta?: { hasImage?: boolean; imageName?: string },
   ): Promise<DailyDigestItem | null> {
     await this.rolloverIfNeeded();
     const q = question.trim();
     const a = answer.trim();
     if (!q || !a || route === 'fallback') return null;
-    if (q.length < 4 || a.length < 24 || TRIVIAL_RE.test(q)) return null;
+    if ((!meta?.hasImage && q.length < 4) || a.length < 24 || TRIVIAL_RE.test(q)) return null;
 
     const now = new Date();
     const item: DailyDigestItem = {
@@ -141,9 +144,11 @@ export class DailyDigestStore {
       time: localTimeHHMM(now),
       question: q,
       shortSummary: fallbackShortSummary(q, a),
-      answer: a.slice(0, 4000),
+      answer: a.slice(0, 24000),
       route,
       createdAt: Date.now(),
+      hasImage: meta?.hasImage || undefined,
+      imageName: meta?.imageName || undefined,
     };
 
     // Deduplicate identical recent question

@@ -42,8 +42,21 @@ export interface LLMProvider {
   timeoutMs?: number;
   /** 是否是推理模型（内容在 reasoning_content） */
   reasoning?: boolean;
+  /** 是否支持多模态图片识图（未显式设置时按模型名自动推断） */
+  vision?: boolean;
   /** 该 provider 的备注，给用户看的 */
   note?: string;
+}
+
+/** 根据模型名或显式开关判断该 provider 是否支持 OpenAI image_url 多模态识图。 */
+export function inferVisionSupport(model: string, explicit?: boolean): boolean {
+  if (typeof explicit === 'boolean') return explicit;
+  const m = (model || '').trim().toLowerCase();
+  if (!m) return false;
+  if (m.includes('deepseek-chat') || m.includes('deepseek-reasoner')) return false;
+  return /(-vl\b|vl-|vision|gpt-4o|gpt-4\.1|gpt-4-turbo|chatgpt-4o|\bo1\b|\bo3\b|o4-mini|claude-3|claude-sonnet-4|claude-opus-4|gemini|pixtral|llava|minicpm-v|internvl|yi-vision|step-1v|kimi-latest|kimi-k2\.5|qwen2\.5vl|qwen3-vl|gemma3)/i.test(
+    m,
+  );
 }
 
 export interface XiaohuluConfig {

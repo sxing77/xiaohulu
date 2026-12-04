@@ -34,6 +34,8 @@ export type StreamEvent =
   | { type: 'done'; response: KernelResponse }
   | { type: 'error'; message: string };
 
+export type AskIntent = 'free' | 'oa' | 'mem' | 'trip' | 'files';
+
 export interface StickyNote {
   id: string;
   title: string;
@@ -60,6 +62,8 @@ export interface ProviderConfig {
   keepExistingKey?: boolean;
   requiresKey?: boolean;
   timeoutMs?: number;
+  vision?: boolean;
+  visionEffective?: boolean;
   note?: string;
 }
 
@@ -345,6 +349,8 @@ export interface DailyDigestItem {
   answer: string;
   route: string;
   createdAt: number;
+  hasImage?: boolean;
+  imageName?: string;
 }
 
 export type StopCategory = 'sight' | 'food' | 'hotel' | 'shop' | 'transport';
@@ -419,6 +425,8 @@ export interface StatusResponse {
   llmModel: string | null;
   llmBaseURL: string | null;
   llmLabel?: string | null;
+  visionSupported?: boolean;
+  visionModel?: string | null;
   capabilities: Array<{ id: string; name: string; description: string }>;
   mcpServers: McpServerStatus[];
   lbm: { available: boolean; summary: string };
@@ -512,21 +520,36 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ target }),
     }),
-  ask: (utterance: string, contextText?: string) =>
+  ask: (
+    utterance: string,
+    contextText?: string,
+    images?: string[],
+    imageName?: string,
+    intent?: AskIntent,
+  ) =>
     req<KernelResponse>('/api/ask', {
       method: 'POST',
-      body: JSON.stringify({ utterance, contextText }),
+      body: JSON.stringify({ utterance, contextText, images, imageName, intent }),
     }),
   /** True SSE streaming endpoint powering OpenBot Island status + streaming Live Card & Workbench. */
   async askStream(
     utterance: string,
     contextText: string | undefined,
     onEvent: (ev: StreamEvent) => void,
+    media?: { images?: string[]; imageName?: string; intent?: AskIntent },
+    intent?: AskIntent,
   ): Promise<KernelResponse | null> {
+    const resolvedIntent = intent ?? media?.intent;
     const res = await fetch(`${API_BASE}/api/ask/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ utterance, contextText }),
+      body: JSON.stringify({
+        utterance,
+        contextText,
+        images: media?.images,
+        imageName: media?.imageName,
+        intent: resolvedIntent,
+      }),
     });
     if (!res.ok || !res.body) {
       const txt = await res.text().catch(() => '');
@@ -538,27 +561,35 @@ export const api = {
     let buf = '';
     let finalResp: KernelResponse | null = null;
 
+    const flushBlock = (block: string) => {
+      for (const line of block.split(/\r?\n/)) {
+        if (!line.startsWith('data:')) continue;
+        const raw = line.slice(5).trim();
+        if (!raw) continue;
+        try {
+          const ev = JSON.parse(raw) as StreamEvent;
+          if (ev.type === 'done') finalResp = ev.response;
+          onEvent(ev);
+        } catch {
+          /* ignore malformed chunk */
+        }
+      }
+    };
+
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
+      if (done) {
+        buf += decoder.decode();
+        if (buf.trim()) flushBlock(buf.trim());
+        break;
+      }
+      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
 
       let sep: number;
       while ((sep = buf.indexOf('\n\n')) !== -1) {
         const block = buf.slice(0, sep).trim();
         buf = buf.slice(sep + 2);
-        for (const line of block.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const raw = line.slice(5).trim();
-          if (!raw) continue;
-          try {
-            const ev = JSON.parse(raw) as StreamEvent;
-            if (ev.type === 'done') finalResp = ev.response;
-            onEvent(ev);
-          } catch {
-            /* ignore malformed chunk */
-          }
-        }
+        if (block) flushBlock(block);
       }
     }
     return finalResp;

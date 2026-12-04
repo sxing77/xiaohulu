@@ -1,8 +1,31 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
+  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "Cascadia Mono", "SF Mono", Consolas, monospace;
+}
+
+:root {
+  --win-bg: #f2f3f6;
+  --surface: #ffffff;
+  --surface-2: #f7f8fa;
+  --surface-hover: #eff1f5;
+  --border: #e2e5ec;
+  --border-strong: #cfd4df;
+  --text: #161922;
+  --text-2: #545b6b;
+  --text-3: #838b9c;
+  --accent: #d95d39;
+  --accent-soft: rgba(217, 93, 57, 0.10);
+  --accent-text: #b84523;
+  --pill-active-bg: #181c26;
+  --pill-active-fg: #ffffff;
+  --ok: #1f7a53;
+  --ok-soft: rgba(31, 122, 83, 0.11);
+  --warn: #b4690e;
+  --warn-soft: rgba(180, 105, 14, 0.11);
+  --shadow-card: 0 1px 3px rgba(16, 20, 30, 0.05), 0 1px 0 rgba(16, 20, 30, 0.03);
+  --shadow-float: 0 8px 24px rgba(16, 20, 30, 0.09), 0 1px 2px rgba(16, 20, 30, 0.05);
 }
 
 * {
@@ -18,6 +41,7 @@ body,
   padding: 0;
   background: transparent;
   font-family: var(--font-sans);
+  color: var(--text);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -25,7 +49,7 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom ultra-clean scrollbar */
+/* Custom ultra-clean desktop scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -34,9 +58,9 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.25);
+  background: rgba(128, 134, 148, 0.28);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.45);
+  background: rgba(128, 134, 148, 0.45);
 }

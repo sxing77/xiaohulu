@@ -32,7 +32,8 @@ import {
   describePermissions,
 } from './contract.js';
 import type { CapabilityRegistry } from './registry.js';
-import type { ChatMessage, LLMClient, ToolSpec } from './llm.js';
+import { LLMClient, type ChatContentPart, type ChatMessage, type ToolSpec } from './llm.js';
+import { inferVisionSupport } from './config.js';
 import type { MemoryStore } from './memory.js';
 import { TRACK_LABEL } from './memory.js';
 import type { SkillStore } from './skills.js';
@@ -93,6 +94,7 @@ export interface ModelPlanEntry {
   apiKey?: string;
   name?: string;
   timeoutMs?: number;
+  vision?: boolean;
 }
 
 /**
@@ -409,10 +411,40 @@ export class Agent {
     if (this.deps.llm) this.triedModels.add(this.key(this.deps.llm.baseURL, this.deps.llm.model));
   }
 
+  /** 当本轮包含图片时，按需挑选第一个支持多模态识图的模型客户端（不改变日常纯文本主模型）。 */
+  private resolveVisionClient(): { client: LLMClient; label: string } | null {
+    const primary = this.deps.llm;
+    const plan = this.deps.modelPlan ?? [];
+
+    if (primary) {
+      const primaryEntry = plan.find(
+        (p) =>
+          p.baseURL.replace(/\/+$/, '') === primary.baseURL.replace(/\/+$/, '') &&
+          p.model === primary.model,
+      );
+      if (inferVisionSupport(primary.model, primaryEntry?.vision)) {
+        return { client: primary, label: primary.label };
+      }
+    }
+
+    const visionEntry = plan.find((p) => inferVisionSupport(p.model, p.vision));
+    if (!visionEntry) return null;
+
+    const client = new LLMClient({
+      baseURL: visionEntry.baseURL,
+      apiKey: visionEntry.apiKey,
+      model: visionEntry.model,
+      name: visionEntry.name ?? visionEntry.model,
+      timeoutMs: visionEntry.timeoutMs ?? 60_000,
+    });
+    return { client, label: client.label };
+  }
+
   async run(
     utterance: string,
     history: Array<{ role: 'user' | 'assistant'; text: string }>,
     onEvent?: (ev: AgentStreamEvent) => void,
+    images?: string[],
   ): Promise<KernelResponse> {
     if (!this.deps.llm) {
       const fb = await this.fallbackNoLLM(utterance);
@@ -421,9 +453,44 @@ export class Agent {
       return fb;
     }
 
-    onEvent?.({ type: 'status', message: '正在理解你的问题…' });
+    const validImages = (images ?? []).filter((u) => typeof u === 'string' && u.startsWith('data:image/')).slice(0, 4);
+    const hasImages = validImages.length > 0;
+    let activeLLM: LLMClient = this.deps.llm;
+
+    if (hasImages) {
+      const picked = this.resolveVisionClient();
+      if (!picked) {
+        const curModel = this.deps.llm.label;
+        const tip =
+          `当前已配置的模型（\`${curModel}\`）仅支持纯文本，不支持直接识图。\n\n` +
+          `请前往 **「AI 模型与 MCP」** 添加任意一个支持多模态识图的模型（如通义 \`qwen-vl-max\` / \`qwen-vl-plus\`、\`gpt-4o\`、\`gemini-2.5-flash\`、Kimi 视觉版或本机 Ollama \`qwen2.5vl\`），并勾选 **「支持识图」**：\n` +
+          `- 平时纯文字提问仍优先走你的主力模型；\n` +
+          `- 只要粘贴或上传了图片，小葫芦就会自动切换到支持识图的模型为你解读。`;
+        const noVisionResp: KernelResponse = {
+          route: 'fallback',
+          capabilityId: null,
+          notes: [`未配置支持识图的模型（当前主力：${curModel}）`],
+          result: {
+            answer: tip,
+            evidence: [{ grade: 'none', label: '未配置多模态识图模型' }],
+            confidence: 0,
+            limits: { gaps: ['当前供应商列表中没有支持图片输入的模型'] },
+          },
+        };
+        onEvent?.({ type: 'delta', text: tip });
+        onEvent?.({ type: 'done', response: noVisionResp });
+        return noVisionResp;
+      }
+      activeLLM = picked.client;
+      onEvent?.({ type: 'status', message: `正在使用 ${picked.label} 识别图片…` });
+    } else {
+      onEvent?.({ type: 'status', message: '正在理解你的问题…' });
+    }
 
     const notes: string[] = [];
+    if (hasImages) {
+      notes.push(`多模态识图模式（${validImages.length} 张图片 · ${activeLLM.label}）`);
+    }
     const t0 = Date.now();
 
     // 召回相关记忆与匹配的 SKILL.md 技能，注入系统提示
@@ -445,13 +512,23 @@ export class Agent {
     }
 
     const profileBlock = this.deps.profile ? this.deps.profile.buildPromptSnippet() : '';
+    const userContent: string | ChatContentPart[] = hasImages
+      ? [
+          { type: 'text', text: utterance || '请识别并详细解读这张图片的内容' },
+          ...validImages.map((url) => ({
+            type: 'image_url' as const,
+            image_url: { url },
+          })),
+        ]
+      : utterance;
+
     const messages: ChatMessage[] = [
       {
         role: 'system',
         content: buildSystemPrompt(this.deps.registry, memoryBlock, skillMatch.block, profileBlock),
       },
       ...history.slice(-6).map((h) => ({ role: h.role, content: h.text }) as ChatMessage),
-      { role: 'user', content: utterance },
+      { role: 'user', content: userContent },
     ];
 
     // 累积的证据与结构化数据
@@ -469,15 +546,23 @@ export class Agent {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       let res;
       let streamedInRound = false;
+      // 最后一轮不挂工具，强制模型汇总输出完整人话结论，避免工具轮次耗尽吐半截 JSON
+      const isLastRound = round === MAX_TOOL_ROUNDS - 1;
+      const roundTools = isLastRound || (hasImages && round === 0 && tools.length === 0)
+        ? undefined
+        : tools.length
+          ? tools
+          : undefined;
+
       try {
         if (onEvent) {
-          if (round > 0) onEvent({ type: 'status', message: '正在整理回答…' });
-          res = await this.deps.llm.chatStream(
+          if (round > 0) onEvent({ type: 'status', message: '正在整理完整回答…' });
+          res = await activeLLM.chatStream(
             messages,
             {
-              tools: tools.length ? tools : undefined,
+              tools: roundTools,
               temperature: 0.35,
-              maxTokens: 1600,
+              maxTokens: 4096,
             },
             (chunk) => {
               if (!streamedInRound) {
@@ -488,56 +573,131 @@ export class Agent {
             },
           );
         } else {
-          res = await this.deps.llm.chat(messages, {
-            tools: tools.length ? tools : undefined,
+          res = await activeLLM.chat(messages, {
+            tools: roundTools,
             temperature: 0.35,
-            maxTokens: 1600,
+            maxTokens: 4096,
           });
         }
         this.noteSuccess();
       } catch (err) {
-        // 模型调用失败 → 记录并可能触发降级换模型
-        const switched = this.noteFailure();
-        const msg = (err as Error).message.slice(0, 120);
-        notes.push(`第 ${round + 1} 轮模型调用失败：${msg}${switched ? ` → 已切换到 ${this.model}` : ''}`);
+        // 如果视觉端点不支持 tool_calls + image_url 组合，自动去掉 tools 再直连识图重试一次
+        const rawErrMsg = (err as Error).message;
+        if (hasImages && round === 0 && roundTools && /400|tool|function|vision|image|multimodal/i.test(rawErrMsg)) {
+          try {
+            notes.push(`识图模型不支持同时传工具定义，已自动切换纯视觉直答重试`);
+            if (onEvent) {
+              res = await activeLLM.chatStream(
+                messages,
+                { temperature: 0.35, maxTokens: 4096 },
+                (chunk) => {
+                  if (!streamedInRound) {
+                    streamedInRound = true;
+                    onEvent({ type: 'status', message: '正在流式输出识图结果…' });
+                  }
+                  onEvent({ type: 'delta', text: chunk });
+                },
+              );
+            } else {
+              res = await activeLLM.chat(messages, { temperature: 0.35, maxTokens: 4096 });
+            }
+          } catch (visionRetryErr) {
+            const vm = (visionRetryErr as Error).message.slice(0, 160);
+            const visionFailAnswer =
+              `识图请求被模型端点拒绝（\`${activeLLM.label}\`）：${vm}\n\n` +
+              `请确认该模型名确实支持多模态图片输入，或在 **「AI 模型与 MCP」** 中更换支持识图的模型。`;
+            const failResp: KernelResponse = {
+              route: 'fallback',
+              capabilityId: null,
+              notes: [...notes, `识图调用失败：${vm}`],
+              result: {
+                answer: visionFailAnswer,
+                evidence: [{ grade: 'none', label: '识图模型调用失败' }],
+                confidence: 0,
+                limits: { gaps: [vm] },
+              },
+            };
+            onEvent?.({ type: 'delta', text: visionFailAnswer });
+            onEvent?.({ type: 'done', response: failResp });
+            return failResp;
+          }
+        } else {
+          // 模型调用失败 → 记录并可能触发降级换模型
+          const switched = !hasImages && this.noteFailure();
+          if (switched && this.deps.llm) activeLLM = this.deps.llm;
+          const msg = rawErrMsg.slice(0, 120);
+          notes.push(`第 ${round + 1} 轮模型调用失败：${msg}${switched ? ` → 已切换到 ${this.model}` : ''}`);
 
-        // 没有可换的模型了 → 直接给用户一个诚实的失败
-        if (!switched && this.triedModels.size > 0 && this.failStreak === 0) {
-          const tried = [...this.triedModels].join('、');
-          return {
+          // 没有可换的模型了 → 直接给用户一个诚实的失败
+          if (!switched && this.triedModels.size > 0 && this.failStreak === 0) {
+            const tried = [...this.triedModels].join('、');
+            const errResp: KernelResponse = {
+              route: 'fallback',
+              capabilityId: null,
+              notes,
+              result: {
+                answer:
+                  explainModelError(msg) +
+                  `\n\n（试过的模型：${tried}）`,
+                evidence: [{ grade: 'none', label: '模型请求失败' }],
+                confidence: 0,
+                limits: { gaps: [msg] },
+              },
+            };
+            onEvent?.({ type: 'delta', text: errResp.result.answer });
+            onEvent?.({ type: 'done', response: errResp });
+            return errResp;
+          }
+          // 切换了模型 → 重试本轮
+          if (switched) continue;
+          // 首次失败且未达到阈值 → 直接失败返回
+          const errResp: KernelResponse = {
             route: 'fallback',
             capabilityId: null,
             notes,
             result: {
-              answer:
-                explainModelError(msg) +
-                `\n\n（试过的模型：${tried}）`,
+              answer: explainModelError(msg),
               evidence: [{ grade: 'none', label: '模型请求失败' }],
               confidence: 0,
               limits: { gaps: [msg] },
             },
           };
+          onEvent?.({ type: 'delta', text: errResp.result.answer });
+          onEvent?.({ type: 'done', response: errResp });
+          return errResp;
         }
-        // 切换了模型 → 重试本轮
-        if (switched) continue;
-        // 首次失败且未达到阈值 → 直接失败返回
-        return {
-          route: 'fallback',
-          capabilityId: null,
-          notes,
-          result: {
-            answer: explainModelError(msg),
-            evidence: [{ grade: 'none', label: '模型请求失败' }],
-            confidence: 0,
-            limits: { gaps: [msg] },
-          },
-        };
       }
 
-      // 没有工具调用 → 这就是最终回答
+      // 没有工具调用 → 这就是最终回答；若因超长触发 length 截断，自动无缝续写 1 次
       if (res.toolCalls.length === 0) {
         finalText = res.content.trim();
-        notes.push(`第 ${round + 1} 轮：模型直接作答（${this.model}）`);
+        if (res.finishReason === 'length' && finalText.length > 0) {
+          notes.push('输出触发单轮上限，自动无缝续写剩余内容');
+          try {
+            onEvent?.({ type: 'status', message: '内容较长，正在无缝续写完整…' });
+            const contMessages: ChatMessage[] = [
+              ...messages,
+              { role: 'assistant', content: finalText },
+              {
+                role: 'user',
+                content: '请紧接上文最后一个字继续把剩余内容完整写完，不要重复前面已经写过的部分，也不要加开场白。',
+              },
+            ];
+            const contRes = onEvent
+              ? await activeLLM.chatStream(
+                  contMessages,
+                  { temperature: 0.35, maxTokens: 4096 },
+                  (chunk) => onEvent({ type: 'delta', text: chunk }),
+                )
+              : await activeLLM.chat(contMessages, { temperature: 0.35, maxTokens: 4096 });
+            if (contRes.content.trim()) {
+              finalText = `${finalText}${contRes.content}`;
+            }
+          } catch {
+            /* keep already-generated text cleanly */
+          }
+        }
+        notes.push(`第 ${round + 1} 轮：模型直接作答（${activeLLM.model}）`);
         break;
       }
 

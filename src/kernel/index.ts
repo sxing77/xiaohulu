@@ -25,7 +25,7 @@ import { SkillStore } from './skills.js';
 import { ProfileStore } from './profile.js';
 import { ConsentStore } from './consent.js';
 import { LLMClient } from './llm.js';
-import { expandFallbacks, loadConfig, saveConfig, type XiaohuluConfig } from './config.js';
+import { expandFallbacks, inferVisionSupport, loadConfig, saveConfig, type XiaohuluConfig } from './config.js';
 
 import { weatherCapability } from '../capabilities/weather.js';
 import { timeCapability } from '../capabilities/time.js';
@@ -72,7 +72,11 @@ export interface KernelStatus {
   /** 人类可读的标识，如「DeepSeek 官方 · deepseek-chat」 */
   llmLabel?: string | null;
   /** 已配置的供应商（按尝试顺序） */
-  llmProviders?: Array<{ name: string; baseURL: string; model: string }>;
+  llmProviders?: Array<{ name: string; baseURL: string; model: string; vision?: boolean }>;
+  /** 当前供应商列表中是否有支持多模态识图的模型 */
+  visionSupported?: boolean;
+  /** 将用于识图的模型名称 */
+  visionModel?: string | null;
   capabilities: Array<{
     id: string;
     name: string;
@@ -210,6 +214,7 @@ export class Kernel {
       apiKey: p.apiKey,
       name: p.name,
       timeoutMs: p.timeoutMs,
+      vision: p.vision,
     }));
 
     this.agent = new Agent({
@@ -241,10 +246,15 @@ export class Kernel {
    *
    * 全部交给 Agent：模型自己决定调哪个工具、传什么参数。
    */
-  async handle(utterance: string, onEvent?: (ev: AgentStreamEvent) => void): Promise<KernelResponse> {
+  async handle(
+    utterance: string,
+    onEvent?: (ev: AgentStreamEvent) => void,
+    images?: string[],
+  ): Promise<KernelResponse> {
     if (!this.ready) await this.init();
 
-    const trimmed = utterance.trim();
+    const hasImages = Array.isArray(images) && images.length > 0;
+    const trimmed = utterance.trim() || (hasImages ? '请识别并详细解读这张图片的内容' : '');
     if (!trimmed) {
       const emptyResp: KernelResponse = {
         route: 'fallback',
@@ -259,7 +269,7 @@ export class Kernel {
       return emptyResp;
     }
 
-    const response = await this.agent.run(trimmed, this.history, onEvent);
+    const response = await this.agent.run(trimmed, this.history, onEvent, images);
 
     // 证据契约校验
     enforceEvidenceContract(response.capabilityId, response.result, (response.notes ??= []));
@@ -280,6 +290,7 @@ export class Kernel {
   }
 
   async status(): Promise<KernelStatus> {
+    const visionEntry = this.modelPlan.find((p) => inferVisionSupport(p.model, p.vision));
     return {
       llmConfigured: this.llm !== null,
       llmModel: this.llm ? this.llm.model : null,
@@ -289,7 +300,10 @@ export class Kernel {
         name: p.name,
         baseURL: p.baseURL,
         model: p.model,
+        vision: inferVisionSupport(p.model, p.vision),
       })),
+      visionSupported: Boolean(visionEntry),
+      visionModel: visionEntry ? `${visionEntry.name ?? ''} · ${visionEntry.model}`.replace(/^\s*·\s*/, '') : null,
       capabilities: this.registry.list().map((c) => {
         const perms = c.permissions ?? 0;
         return {
@@ -348,6 +362,7 @@ export class Kernel {
       apiKey: p.apiKey,
       name: p.name,
       timeoutMs: p.timeoutMs,
+      vision: p.vision,
     }));
 
     this.agent = new Agent({

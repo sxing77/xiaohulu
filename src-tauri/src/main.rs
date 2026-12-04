@@ -170,7 +170,7 @@ fn locate_kernel_server() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-const EXPECTED_KERNEL_VERSION: &str = "2.3.1";
+const EXPECTED_KERNEL_VERSION: &str = "2.4.0";
 
 fn probe_running_kernel() -> Option<(Option<String>, Option<u32>)> {
     let mut stream = TcpStream::connect_timeout(

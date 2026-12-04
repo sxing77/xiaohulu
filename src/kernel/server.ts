@@ -17,7 +17,7 @@ import {
   type CapabilityHost,
   type ConsentFn,
 } from './contract.js';
-import { loadConfig, type LLMProvider, type XiaohuluConfig } from './config.js';
+import { inferVisionSupport, loadConfig, type LLMProvider, type XiaohuluConfig } from './config.js';
 import { LLMClient } from './llm.js';
 import { McpBridge, type McpConfigFile } from './mcp-bridge.js';
 import { NotesStore, type StickyNote } from './notes.js';
@@ -163,7 +163,7 @@ async function buildDshSearchView() {
 
 const PORT = Number(process.env.XIAOHULU_PORT || 17865);
 const HOST = '127.0.0.1';
-const KERNEL_VERSION = '2.3.1';
+const KERNEL_VERSION = '2.4.0';
 
 /** Safe logging — swallows EPIPE when launched detached from a closed terminal. */
 function log(...args: unknown[]): void {
@@ -235,6 +235,32 @@ async function readBody<T = Record<string, unknown>>(req: IncomingMessage): Prom
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {} as T;
   return JSON.parse(raw) as T;
+}
+
+export type AskIntent = 'free' | 'oa' | 'mem' | 'trip' | 'files';
+
+const ASK_INTENT_PREFIX: Record<Exclude<AskIntent, 'free'>, string> = {
+  oa: '[用户显式意图: 微信公众号检索与抓取，请优先使用 dsh_search/wechat 工具搜索公众号文章或抓取 mp.weixin.qq.com 链接]',
+  mem: '[用户显式意图: 检索个人 LBM 记忆与微信聊天沉淀，请优先调用 lbm-search/memory 工具]',
+  trip: '[用户显式意图: 旅行规划与高德地图查询，请优先使用 amap-maps/天气工具]',
+  files: '[用户显式意图: 本地文件与目录检索整理，请优先使用 local-file 工具]',
+};
+
+function buildAskPrompt(raw: string, contextText?: string, intent?: string): string {
+  const prefix =
+    typeof intent === 'string' &&
+    intent !== 'free' &&
+    Object.prototype.hasOwnProperty.call(ASK_INTENT_PREFIX, intent)
+      ? ASK_INTENT_PREFIX[intent as Exclude<AskIntent, 'free'>]
+      : '';
+  const body = contextText?.trim()
+    ? `${raw}\n\n[附带剪贴板上下文]:\n${contextText.trim().slice(0, 1500)}`
+    : raw;
+  return prefix ? `${prefix}\n${body}` : body;
+}
+
+function normalizeBaseURL(url?: string): string {
+  return (url ?? '').trim().replace(/\/+$/, '');
 }
 
 /** Auto-discover local OpenAI-compatible endpoints (Ollama / LM Studio / llama.cpp). */
@@ -424,14 +450,21 @@ async function main() {
       }
 
       if (req.method === 'POST' && pathname === '/api/ask/stream') {
-        const body = await readBody<{ utterance?: string; contextText?: string }>(req);
-        const raw = (body.utterance ?? '').trim();
+        const body = await readBody<{
+          utterance?: string;
+          contextText?: string;
+          images?: string[];
+          imageName?: string;
+          intent?: AskIntent;
+        }>(req);
+        const images = Array.isArray(body.images)
+          ? body.images.filter((s): s is string => typeof s === 'string' && s.startsWith('data:image/')).slice(0, 4)
+          : [];
+        const raw = (body.utterance ?? '').trim() || (images.length > 0 ? '请识别并详细解读这张图片的内容' : '');
         if (!raw) {
-          return sendJson(res, 400, { error: '请输入内容' });
+          return sendJson(res, 400, { error: '请输入内容或附带图片' });
         }
-        const fullPrompt = body.contextText?.trim()
-          ? `${raw}\n\n[附带剪贴板上下文]:\n${body.contextText.trim().slice(0, 1500)}`
-          : raw;
+        const fullPrompt = buildAskPrompt(raw, body.contextText, body.intent);
 
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
@@ -449,13 +482,20 @@ async function main() {
         };
 
         try {
-          const response = await kernel.handle(fullPrompt, (ev) => {
-            sendEvent(ev);
-          });
+          const response = await kernel.handle(
+            fullPrompt,
+            (ev) => {
+              sendEvent(ev);
+            },
+            images,
+          );
           if (response.result.answer && response.route !== 'fallback') {
-            const archiveText = `[小葫芦问答]\n问：${raw}\n答：${response.result.answer}`;
+            const archiveText = `[小葫芦问答]\n问：${images.length > 0 ? `[识图] ${raw}` : raw}\n答：${response.result.answer}`;
             void lbmIngestNote(archiveText, 'chat');
-            void dailyDigestStore.recordIfValuable(raw, response.result.answer, response.route, kernel.llmClient);
+            void dailyDigestStore.recordIfValuable(raw, response.result.answer, response.route, kernel.llmClient, {
+              hasImage: images.length > 0,
+              imageName: body.imageName,
+            });
             void wechatStore.captureFromAgentResponse(raw, response.result.data, mcpBridge, kernel.llmClient);
           }
         } catch (err) {
@@ -471,22 +511,32 @@ async function main() {
       }
 
       if (req.method === 'POST' && pathname === '/api/ask') {
-        const body = await readBody<{ utterance?: string; contextText?: string }>(req);
-        const raw = (body.utterance ?? '').trim();
+        const body = await readBody<{
+          utterance?: string;
+          contextText?: string;
+          images?: string[];
+          imageName?: string;
+          intent?: AskIntent;
+        }>(req);
+        const images = Array.isArray(body.images)
+          ? body.images.filter((s): s is string => typeof s === 'string' && s.startsWith('data:image/')).slice(0, 4)
+          : [];
+        const raw = (body.utterance ?? '').trim() || (images.length > 0 ? '请识别并详细解读这张图片的内容' : '');
         if (!raw) {
-          return sendJson(res, 400, { error: '请输入内容' });
+          return sendJson(res, 400, { error: '请输入内容或附带图片' });
         }
-        const fullPrompt = body.contextText?.trim()
-          ? `${raw}\n\n[附带剪贴板上下文]:\n${body.contextText.trim().slice(0, 1500)}`
-          : raw;
+        const fullPrompt = buildAskPrompt(raw, body.contextText, body.intent);
 
-        const response = await kernel.handle(fullPrompt);
+        const response = await kernel.handle(fullPrompt, undefined, images);
 
         // Background archive into LBM + Today Digest + WeChat Auto-Capture
         if (response.result.answer && response.route !== 'fallback') {
-          const archiveText = `[小葫芦问答]\n问：${raw}\n答：${response.result.answer}`;
+          const archiveText = `[小葫芦问答]\n问：${images.length > 0 ? `[识图] ${raw}` : raw}\n答：${response.result.answer}`;
           void lbmIngestNote(archiveText, 'chat');
-          void dailyDigestStore.recordIfValuable(raw, response.result.answer, response.route, kernel.llmClient);
+          void dailyDigestStore.recordIfValuable(raw, response.result.answer, response.route, kernel.llmClient, {
+            hasImage: images.length > 0,
+            imageName: body.imageName,
+          });
           void wechatStore.captureFromAgentResponse(raw, response.result.data, mcpBridge, kernel.llmClient);
         }
 
@@ -500,6 +550,7 @@ async function main() {
           version: cfg.version,
           providers: cfg.providers.map((p) => ({
             ...p,
+            visionEffective: inferVisionSupport(p.model, p.vision),
             apiKeyMasked: maskKey(p.apiKey),
             hasKey: !!p.apiKey,
             apiKey: undefined,
@@ -515,22 +566,25 @@ async function main() {
         const incoming = Array.isArray(body.providers) ? body.providers : [];
 
         const merged: LLMProvider[] = incoming.map((p) => {
+          const normalizedBaseURL = normalizeBaseURL(p.baseURL);
+          const normalizedName = (p.name ?? '').trim();
           let apiKey = p.apiKey?.trim();
           if (!apiKey && p.keepExistingKey) {
             const prev = oldCfg.providers.find(
-              (o) => o.baseURL === p.baseURL && o.name === p.name,
-            ) ?? oldCfg.providers.find((o) => o.baseURL === p.baseURL);
+              (o) => normalizeBaseURL(o.baseURL) === normalizedBaseURL && (o.name ?? '').trim() === normalizedName,
+            ) ?? oldCfg.providers.find((o) => normalizeBaseURL(o.baseURL) === normalizedBaseURL);
             apiKey = prev?.apiKey;
           }
           return {
-            name: p.name.trim() || '自定义模型',
-            baseURL: p.baseURL.trim().replace(/\/+$/, ''),
+            name: normalizedName || '自定义模型',
+            baseURL: normalizedBaseURL,
             model: p.model.trim(),
             fallbacks: p.fallbacks,
             apiKey: apiKey || undefined,
             requiresKey: p.requiresKey,
             timeoutMs: p.timeoutMs ?? 60_000,
             reasoning: p.reasoning,
+            vision: typeof p.vision === 'boolean' ? p.vision : undefined,
             note: p.note,
           };
         });
@@ -553,16 +607,23 @@ async function main() {
           name?: string;
           useSavedForBaseURL?: boolean;
         }>(req);
+        const normalizedBaseURL = normalizeBaseURL(body.baseURL);
+        const normalizedName = (body.name ?? '').trim();
         let apiKey = body.apiKey?.trim();
-        if (!apiKey && body.useSavedForBaseURL && body.baseURL) {
+        if (!apiKey && body.useSavedForBaseURL && normalizedBaseURL) {
           const oldCfg = await loadConfig(homeDir);
-          apiKey = oldCfg.providers.find((o) => o.baseURL === body.baseURL)?.apiKey;
+          const prev = (normalizedName
+            ? oldCfg.providers.find(
+                (o) => normalizeBaseURL(o.baseURL) === normalizedBaseURL && (o.name ?? '').trim() === normalizedName,
+              )
+            : undefined) ?? oldCfg.providers.find((o) => normalizeBaseURL(o.baseURL) === normalizedBaseURL);
+          apiKey = prev?.apiKey;
         }
-        if (!body.baseURL || !body.model) {
+        if (!normalizedBaseURL || !body.model?.trim()) {
           return sendJson(res, 400, { ok: false, detail: '请填写 BaseURL 和模型名' });
         }
         const client = new LLMClient({
-          baseURL: body.baseURL.trim(),
+          baseURL: normalizedBaseURL,
           model: body.model.trim(),
           apiKey,
           name: body.name,

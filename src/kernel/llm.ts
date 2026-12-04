@@ -13,9 +13,13 @@
  *    由模型决定调哪个、传什么参数。
  */
 
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string | null;
+  content: string | ChatContentPart[] | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
   name?: string;
@@ -186,7 +190,7 @@ export class LLMClient {
       model: this.model,
       messages,
       temperature: opts.temperature ?? 0.3,
-      max_tokens: opts.maxTokens ?? 2048,
+      max_tokens: opts.maxTokens ?? 4096,
     };
     if (opts.tools && opts.tools.length > 0) {
       body.tools = opts.tools;
@@ -239,7 +243,7 @@ export class LLMClient {
     };
   }
 
-  /** 流式单轮补全 —— 支持 OpenAI SSE、推理模型 reasoning_content 与增量 tool_calls。 */
+  /** 流式单轮补全 —— 支持 OpenAI SSE、推理模型 reasoning_content、增量 tool_calls 与按分片续期防超时截断。 */
   async chatStream(
     messages: ChatMessage[],
     opts: CompleteOptions = {},
@@ -249,7 +253,7 @@ export class LLMClient {
       model: this.model,
       messages,
       temperature: opts.temperature ?? 0.3,
-      max_tokens: opts.maxTokens ?? 2048,
+      max_tokens: opts.maxTokens ?? 4096,
       stream: true,
     };
     if (opts.tools && opts.tools.length > 0) {
@@ -258,7 +262,14 @@ export class LLMClient {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    // 按分片活跃自动续期的空闲超时（避免长回答总耗时超过 60s 时在正在吐字途中被误杀截断）
+    const idleMs = Math.max(45_000, this.timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => controller.abort(), idleMs);
+    const touchIdleTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), idleMs);
+    };
+
     if (opts.signal) {
       if (opts.signal.aborted) controller.abort();
       else opts.signal.addEventListener('abort', () => controller.abort(), { once: true });
@@ -274,6 +285,7 @@ export class LLMClient {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
+      touchIdleTimer();
 
       if (!res.ok) {
         const text = await res.text().catch(() => '');
@@ -308,53 +320,68 @@ export class LLMClient {
       let finishReason = 'stop';
       const toolMap = new Map<number, ToolCall>();
 
+      const processLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) return;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') return;
+
+        let parsed: any;
+        try {
+          parsed = JSON.parse(payload);
+        } catch {
+          return;
+        }
+        const choice = parsed?.choices?.[0];
+        if (!choice) return;
+        if (choice.finish_reason) finishReason = choice.finish_reason;
+
+        const delta = choice.delta;
+        if (!delta) return;
+
+        if (typeof delta.content === 'string' && delta.content.length > 0) {
+          contentAcc += delta.content;
+          if (onDelta) onDelta(delta.content);
+        }
+        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+          reasoningAcc += delta.reasoning_content;
+        }
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            const idx = typeof tc.index === 'number' ? tc.index : 0;
+            const existing = toolMap.get(idx) ?? {
+              id: tc.id || `call_${idx}`,
+              type: 'function' as const,
+              function: { name: '', arguments: '' },
+            };
+            if (tc.id) existing.id = tc.id;
+            if (tc.function?.name) existing.function.name += tc.function.name;
+            if (tc.function?.arguments) existing.function.arguments += tc.function.arguments;
+            toolMap.set(idx, existing);
+          }
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          // 冲洗解码器残留字节与最后一行未带换行符的缓冲块，防止末尾丢字
+          buf += decoder.decode();
+          if (buf.trim()) {
+            for (const rem of buf.split(/\r?\n/)) {
+              processLine(rem);
+            }
+          }
+          break;
+        }
+        touchIdleTimer();
         buf += decoder.decode(value, { stream: true });
 
         let nlIdx: number;
         while ((nlIdx = buf.indexOf('\n')) !== -1) {
-          const line = buf.slice(0, nlIdx).trim();
+          const line = buf.slice(0, nlIdx);
           buf = buf.slice(nlIdx + 1);
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === '[DONE]') continue;
-
-          let parsed: any;
-          try {
-            parsed = JSON.parse(payload);
-          } catch {
-            continue;
-          }
-          const choice = parsed?.choices?.[0];
-          if (!choice) continue;
-          if (choice.finish_reason) finishReason = choice.finish_reason;
-
-          const delta = choice.delta;
-          if (!delta) continue;
-
-          if (typeof delta.content === 'string' && delta.content.length > 0) {
-            contentAcc += delta.content;
-            if (onDelta) onDelta(delta.content);
-          }
-          if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
-            reasoningAcc += delta.reasoning_content;
-          }
-          if (Array.isArray(delta.tool_calls)) {
-            for (const tc of delta.tool_calls) {
-              const idx = typeof tc.index === 'number' ? tc.index : 0;
-              const existing = toolMap.get(idx) ?? {
-                id: tc.id || `call_${idx}`,
-                type: 'function' as const,
-                function: { name: '', arguments: '' },
-              };
-              if (tc.id) existing.id = tc.id;
-              if (tc.function?.name) existing.function.name += tc.function.name;
-              if (tc.function?.arguments) existing.function.arguments += tc.function.arguments;
-              toolMap.set(idx, existing);
-            }
-          }
+          processLine(line);
         }
       }
 
@@ -373,7 +400,7 @@ export class LLMClient {
       this.lastError = (err as Error).message;
       throw err;
     } finally {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     }
   }
 
