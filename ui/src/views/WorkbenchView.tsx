@@ -4,6 +4,7 @@ import { TravelPanel } from '../components/TravelPanel';
 import { WechatPanel } from '../components/WechatPanel';
 import { ComposerBar } from '../components/workbench/ComposerBar';
 import { ConversationStream } from '../components/workbench/ConversationStream';
+import { HomeDeskRail } from '../components/workbench/HomeDeskRail';
 import { SettingsDrawer } from '../components/workbench/SettingsDrawer';
 import { TopNavBar } from '../components/workbench/TopNavBar';
 import {
@@ -21,8 +22,11 @@ import {
   type LiveCardPayload,
   type McpServerStatus,
   type ScheduleItem,
+  type ScheduleRunRecord,
   type StatusResponse,
   type StickyNote,
+  type TripPlan,
+  type WechatVaultStatusResponse,
 } from '../lib/api';
 import { fileToAttachedImage, type AttachedImage } from '../lib/image';
 
@@ -31,6 +35,10 @@ export function WorkbenchView() {
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([]);
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
+  const [scheduleRuns, setScheduleRuns] = useState<ScheduleRunRecord[]>([]);
+  const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
+  const [vaultStatus, setVaultStatus] = useState<WechatVaultStatusResponse | null>(null);
+  const [tripsList, setTripsList] = useState<TripPlan[]>([]);
   const [notes, setNotes] = useState<StickyNote[]>([]);
   const [wechatCount, setWechatCount] = useState(0);
   const [tripsCount, setTripsCount] = useState(0);
@@ -54,6 +62,20 @@ export function WorkbenchView() {
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const autoFollowRef = useRef(true);
   const hydratedDigestsRef = useRef(false);
+  const askAbortRef = useRef<AbortController | null>(null);
+  const imageHintTimerRef = useRef<number | null>(null);
+
+  const flashImageHint = useCallback((text: string) => {
+    setImageHint(text);
+    if (imageHintTimerRef.current !== null) {
+      window.clearTimeout(imageHintTimerRef.current);
+    }
+    if (text) {
+      imageHintTimerRef.current = window.setTimeout(() => {
+        setImageHint((cur) => (cur === text ? '' : cur));
+      }, 4000);
+    }
+  }, []);
 
   const openSettings = useCallback((tab: SettingsTab = 'models') => {
     setSettingsTab(tab);
@@ -62,16 +84,22 @@ export function WorkbenchView() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [st, nts, sch, dig] = await Promise.all([
+      const [st, nts, sch, dig, runsRes, vaultRes, tripsRes] = await Promise.all([
         api.status(),
         api.listNotes(),
         api.getSchedules(),
         api.getTodayDigests(),
+        api.getScheduleRuns().catch(() => ({ items: [] })),
+        api.getWechatVaultStatus().catch(() => null),
+        api.listTrips().catch(() => ({ items: [] })),
       ]);
       setStatus(st);
       setMcpServers(st.mcpServers ?? []);
       setNotes(nts.notes ?? []);
       setSchedules(sch.items ?? []);
+      setScheduleRuns(runsRes.items ?? []);
+      if (vaultRes) setVaultStatus(vaultRes);
+      setTripsList(tripsRes.items ?? []);
       setWechatCount(st.wechatCount ?? 0);
       setTripsCount(st.tripsCount ?? 0);
 
@@ -161,30 +189,56 @@ export function WorkbenchView() {
 
   // ── Image Attachments ───────────────────────────────────────────────────
   const appendAttachedImages = async (files: FileList | File[]) => {
-    const list = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    if (list.length === 0) return;
+    const all = Array.from(files);
+    if (all.length === 0) return;
+    const list = all.filter((f) => f.type.startsWith('image/'));
+    if (list.length === 0) {
+      flashImageHint('仅支持图片格式（PNG / JPG / WebP），已跳过非图片文件');
+      return;
+    }
+    const skippedNonImage = all.length - list.length;
     setImageHint('');
     const added: AttachedImage[] = [];
     for (const f of list.slice(0, 4)) {
       try {
         added.push(await fileToAttachedImage(f));
       } catch (err) {
-        setImageHint(`图片读取失败：${(err as Error).message}`);
+        flashImageHint(`图片读取失败：${(err as Error).message}`);
       }
     }
     if (added.length > 0) {
-      setAttachedImages((prev) => [...prev, ...added].slice(0, 4));
+      let overflowed = list.length > 4;
+      setAttachedImages((prev) => {
+        if (prev.length + added.length > 4) overflowed = true;
+        return [...prev, ...added].slice(0, 4);
+      });
+      if (overflowed) {
+        flashImageHint('单次提问最多附带 4 张图片，超出部分已自动忽略');
+      } else if (skippedNonImage > 0) {
+        flashImageHint(`已跳过 ${skippedNonImage} 个非图片文件（仅支持图片识图）`);
+      }
     }
   };
 
   const appendClipboardImages = (imgs: AttachedImage[]) => {
     if (imgs.length === 0) return;
     setImageHint('');
-    setAttachedImages((prev) => [...prev, ...imgs].slice(0, 4));
+    let overflowed = false;
+    setAttachedImages((prev) => {
+      if (prev.length + imgs.length > 4) overflowed = true;
+      return [...prev, ...imgs].slice(0, 4);
+    });
+    if (overflowed) {
+      flashImageHint('单次提问最多附带 4 张图片，超出部分已自动忽略');
+    }
   };
 
   const removeAttachedImage = (id: string) => {
     setAttachedImages((prev) => prev.filter((x) => x.id !== id));
+  };
+
+  const handleStopAsk = () => {
+    askAbortRef.current?.abort();
   };
 
   // ── Submit Streaming Ask ────────────────────────────────────────────────
@@ -228,6 +282,9 @@ export function WorkbenchView() {
     let structuredData: unknown = undefined;
     let reportPath: string | undefined = undefined;
 
+    const abortController = new AbortController();
+    askAbortRef.current = abortController;
+
     try {
       await api.askStream(
         displayQ,
@@ -270,15 +327,28 @@ export function WorkbenchView() {
           images: imgs.length > 0 ? imgs.map((im) => im.dataUrl) : undefined,
           imageName: imgs[0]?.name,
           intent: currentIntent,
+          signal: abortController.signal,
         },
       );
     } catch (err) {
+      const isAbort =
+        abortController.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err as Error)?.name === 'AbortError';
       patchTurn({
-        answer: `请求失败：${(err as Error).message}`,
+        answer: isAbort
+          ? accText
+            ? `${accText}\n\n*(已手动停止生成)*`
+            : '已停止本次提问。'
+          : `请求失败：${(err as Error).message}`,
+        shortSummary: makeOneLineSummary(accText || displayQ, displayQ),
         streaming: false,
         statusText: undefined,
       });
     } finally {
+      if (askAbortRef.current === abortController) {
+        askAbortRef.current = null;
+      }
       setAsking(false);
       setTimeout(() => {
         void api
@@ -335,6 +405,29 @@ export function WorkbenchView() {
     await tauriInvoke('open_note_window', { note });
   };
 
+  const quickAddHomeNote = async (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const { note } = await api.createNote({
+      title: clean.slice(0, 16),
+      content: clean,
+      visible: true,
+    });
+    setNotes((prev) => [note, ...prev]);
+    await tauriInvoke('open_note_window', { note });
+  };
+
+  const handleRunScheduleFromHome = async (id: string) => {
+    if (runningScheduleId) return;
+    setRunningScheduleId(id);
+    try {
+      const res = await api.runScheduleNow(id);
+      if (res.items) setScheduleRuns(res.items);
+    } finally {
+      setRunningScheduleId(null);
+    }
+  };
+
   const toggleNoteVisible = async (n: StickyNote) => {
     const next = !n.visible;
     const { note: updated } = await api.updateNote(n.id, { visible: next });
@@ -356,9 +449,9 @@ export function WorkbenchView() {
   const connectedMcpCount = mcpServers.filter((m) => m.connected).length;
 
   return (
-    <div className="w-full h-full bg-[#f2f3f6] text-[#161922] p-2.5 flex flex-col overflow-hidden">
-      {/* Elevated Main Work Canvas (#ffffff) */}
-      <div className="relative flex-1 min-h-0 min-w-0 rounded-[14px] border border-[#e2e5ec] bg-white shadow-[0_1px_3px_rgba(16,20,30,0.05)] flex flex-col overflow-hidden">
+    <div className="w-full h-full warm-desk-bg text-[#302c25] flex flex-col overflow-hidden">
+      {/* Juice-1 Direction 1 — 「晨光暖伴」 Native Desktop Shell */}
+      <div className="relative flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
         <TopNavBar
           activeScene={scene}
           onSceneChange={setScene}
@@ -372,74 +465,96 @@ export function WorkbenchView() {
           onOpenSettings={openSettings}
         />
 
-        <main className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden bg-white">
+        <main className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
           {scene === 'ask' && (
-            <div
-              className={`flex-1 min-h-0 min-w-0 flex flex-col relative transition-colors ${
-                dragOverAsk ? 'bg-[#d95d39]/[0.03]' : ''
-              }`}
-              onDragOver={(e) => {
-                e.preventDefault();
-                if (!dragOverAsk) setDragOverAsk(true);
-              }}
-              onDragLeave={(e) => {
-                if (e.currentTarget === e.target) setDragOverAsk(false);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragOverAsk(false);
-                if (e.dataTransfer?.files?.length) {
-                  void appendAttachedImages(e.dataTransfer.files);
-                }
-              }}
-            >
-              <ConversationStream
-                turns={turns}
-                collapsedIds={collapsedIds}
-                showJumpBottom={showJumpBottom}
-                digestArchiveMsg={digestArchiveMsg}
-                status={status}
-                wechatCount={wechatCount}
-                notesCount={notes.length}
-                tripsCount={tripsCount}
-                activeSchedulesCount={activeSchedulesCount}
-                chatScrollRef={chatScrollRef}
-                onChatScroll={handleChatScroll}
-                onJumpBottom={() => {
-                  autoFollowRef.current = true;
-                  setShowJumpBottom(false);
-                  scrollChatToBottom(true);
+            <div className="flex-1 min-h-0 min-w-0 grid grid-cols-1 lg:grid-cols-[1fr_388px] xl:grid-cols-[1fr_424px] gap-4 p-4 sm:p-5 overflow-hidden">
+              {/* Left: Warm Companion Stage */}
+              <div
+                className={`min-h-0 min-w-0 rounded-[20px] border border-[#e8e3d8] bg-gradient-to-b from-[#fff9e8]/75 to-[#fffaf6]/95 flex flex-col relative overflow-hidden transition-colors ${
+                  dragOverAsk ? 'ring-2 ring-[#ff9955]/50' : ''
+                }`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!dragOverAsk) setDragOverAsk(true);
                 }}
-                onToggleCollapse={toggleTurnCollapsed}
-                onCollapseAll={collapseAllTurns}
-                onExpandAll={expandAllTurns}
-                onArchiveClear={handleArchiveClear}
-                onDeleteTurn={handleDeleteTurn}
-                onPopToLiveCard={popToLiveCard}
-                onTurnToNote={turnToNote}
-                onSelectScene={setScene}
-                onPickPrompt={(prompt, intent) => {
-                  setAskInput(prompt);
-                  if (intent) setAskIntent(intent);
+                onDragLeave={(e) => {
+                  if (e.currentTarget === e.target) setDragOverAsk(false);
                 }}
-              />
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverAsk(false);
+                  if (e.dataTransfer?.files?.length) {
+                    void appendAttachedImages(e.dataTransfer.files);
+                  }
+                }}
+              >
+                <ConversationStream
+                  turns={turns}
+                  collapsedIds={collapsedIds}
+                  showJumpBottom={showJumpBottom}
+                  digestArchiveMsg={digestArchiveMsg}
+                  status={status}
+                  wechatCount={wechatCount}
+                  notesCount={notes.length}
+                  tripsCount={tripsCount}
+                  activeSchedulesCount={activeSchedulesCount}
+                  chatScrollRef={chatScrollRef}
+                  onChatScroll={handleChatScroll}
+                  onJumpBottom={() => {
+                    autoFollowRef.current = true;
+                    setShowJumpBottom(false);
+                    scrollChatToBottom(true);
+                  }}
+                  onToggleCollapse={toggleTurnCollapsed}
+                  onCollapseAll={collapseAllTurns}
+                  onExpandAll={expandAllTurns}
+                  onArchiveClear={handleArchiveClear}
+                  onDeleteTurn={handleDeleteTurn}
+                  onPopToLiveCard={popToLiveCard}
+                  onTurnToNote={turnToNote}
+                  onSelectScene={setScene}
+                  onPickPrompt={(prompt, intent) => {
+                    setAskInput(prompt);
+                    if (intent) setAskIntent(intent);
+                  }}
+                />
 
-              <ComposerBar
-                value={askInput}
-                onChange={setAskInput}
-                intent={askIntent}
-                onIntentChange={setAskIntent}
-                asking={asking}
-                attachedImages={attachedImages}
-                imageHint={imageHint}
-                status={status}
-                onAppendImages={appendAttachedImages}
-                onAppendClipboardImages={appendClipboardImages}
-                onRemoveImage={removeAttachedImage}
+                <ComposerBar
+                  value={askInput}
+                  onChange={setAskInput}
+                  intent={askIntent}
+                  onIntentChange={setAskIntent}
+                  asking={asking}
+                  attachedImages={attachedImages}
+                  imageHint={imageHint}
+                  status={status}
+                  onAppendImages={appendAttachedImages}
+                  onAppendClipboardImages={appendClipboardImages}
+                  onRemoveImage={removeAttachedImage}
+                  onOpenSettings={openSettings}
+                  onOpenWechat={() => setScene('wechat')}
+                  onCreateNote={createDesktopNote}
+                  onSubmit={handleAsk}
+                  onStop={handleStopAsk}
+                />
+              </div>
+
+              {/* Right: Live Personal Desk Rail (WeChat + Tilted Todos + Schedule Runs + Travel) */}
+              <HomeDeskRail
+                vault={vaultStatus}
+                notes={notes}
+                schedules={schedules}
+                scheduleRuns={scheduleRuns}
+                trips={tripsList}
+                runningScheduleId={runningScheduleId}
+                onQuickAddNote={quickAddHomeNote}
+                onToggleNote={toggleNoteVisible}
+                onRunSchedule={handleRunScheduleFromHome}
+                onSelectScene={setScene}
                 onOpenSettings={openSettings}
-                onOpenWechat={() => setScene('wechat')}
-                onCreateNote={createDesktopNote}
-                onSubmit={handleAsk}
+                onPickPrompt={(prompt) => {
+                  setAskInput(prompt);
+                }}
               />
             </div>
           )}

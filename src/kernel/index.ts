@@ -26,6 +26,11 @@ import { ProfileStore } from './profile.js';
 import { ConsentStore } from './consent.js';
 import { LLMClient } from './llm.js';
 import { expandFallbacks, inferVisionSupport, loadConfig, saveConfig, type XiaohuluConfig } from './config.js';
+import {
+  LbmNativeHarness,
+  type HarnessConfig,
+  type HarnessRuntimeProviders,
+} from './harness/pipeline.js';
 
 import { weatherCapability } from '../capabilities/weather.js';
 import { timeCapability } from '../capabilities/time.js';
@@ -125,6 +130,8 @@ export class Kernel {
   readonly skills: SkillStore;
   readonly profile: ProfileStore;
   readonly clipboard: ClipStore;
+  /** LBM-Native 内置无损执行管线（零外部 Hook 注入、零有损压缩） */
+  readonly harness: LbmNativeHarness;
   /** 授权记录 —— 用户点了「以后都允许」之后，这里和磁盘上都会留下 */
   readonly consent: ConsentStore;
   readonly homeDir: string;
@@ -152,6 +159,7 @@ export class Kernel {
     this.profile = new ProfileStore(this.homeDir);
     this.consent = new ConsentStore(this.homeDir);
     this.clipboard = new ClipStore(this.homeDir);
+    this.harness = new LbmNativeHarness();
 
     // ── 能力装配点（搜索与抓网页由 dsh-search MCP 自动挂载） ──
     this.registry.registerAll([
@@ -175,6 +183,7 @@ export class Kernel {
       memory: this.memory,
       skills: this.skills,
       profile: this.profile,
+      harness: this.harness,
       host: this.host,
       consent: this.opts.consent,
       ask: this.opts.ask,
@@ -217,18 +226,36 @@ export class Kernel {
       vision: p.vision,
     }));
 
+    if (this.config?.harness) {
+      this.harness.updateConfig(this.config.harness);
+    }
+
     this.agent = new Agent({
       registry: this.registry,
       llm: this.llm,
       memory: this.memory,
       skills: this.skills,
       profile: this.profile,
+      harness: this.harness,
       modelPlan: this.modelPlan,
       host: this.host,
       consent: this.opts.consent,
       ask: this.opts.ask,
     });
     this.ready = true;
+  }
+
+  setHarnessProviders(providers: HarnessRuntimeProviders): void {
+    this.harness.setProviders(providers);
+  }
+
+  async updateHarnessConfig(patch: Partial<HarnessConfig>): Promise<HarnessConfig> {
+    const next = this.harness.updateConfig(patch);
+    const currentCfg = this.config ?? (await loadConfig(this.homeDir));
+    currentCfg.harness = next;
+    this.config = currentCfg;
+    await saveConfig(currentCfg, this.homeDir);
+    return next;
   }
 
   /** 当前模型名（可能因自动降级而变化）。 */
@@ -282,9 +309,16 @@ export class Kernel {
       );
     }
 
+    // 阶段 3：PostTurn 异步无损归档进 LBM chat 抽屉（替代传统有损压缩）
+    this.harness.postTurnArchive(trimmed, response.result.answer, {
+      hasImages,
+      route: response.route,
+    });
+
+    // 仅在内存保留极薄的微热窗上限（最多 2 轮 = 4 条），防止上下文膨胀
     this.history.push({ role: 'user', text: trimmed });
     this.history.push({ role: 'assistant', text: response.result.answer });
-    if (this.history.length > 20) this.history = this.history.slice(-20);
+    if (this.history.length > 4) this.history = this.history.slice(-4);
 
     return response;
   }
@@ -371,6 +405,7 @@ export class Kernel {
       memory: this.memory,
       skills: this.skills,
       profile: this.profile,
+      harness: this.harness,
       modelPlan: this.modelPlan,
       host: this.host,
       consent: this.opts.consent,

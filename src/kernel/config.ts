@@ -23,6 +23,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import type { HarnessConfig } from './harness/types.js';
 
 /** 一个模型供应商。 */
 export interface LLMProvider {
@@ -63,6 +64,8 @@ export interface XiaohuluConfig {
   version: number;
   /** 按顺序尝试的供应商列表 —— 第一个挂了自动切下一个 */
   providers: LLMProvider[];
+  /** LBM-Native 内置无损管线配置（零注入、零压缩） */
+  harness?: Partial<HarnessConfig>;
   /** 上次自动发现时间 */
   discoveredAt?: number;
   updatedAt?: number;

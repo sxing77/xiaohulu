@@ -7,11 +7,12 @@
 
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { spawn } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { Kernel, saveConfig } from './index.js';
+import type { HarnessConfig } from './harness/types.js';
 import {
   ConsentScope,
   type CapabilityHost,
@@ -42,11 +43,12 @@ import {
   type FolderBookmark,
 } from './files.js';
 import { WechatStore } from './wechat.js';
-import { WechatVaultService, type WechatBridgeConfig } from './wechat-vault.js';
+import { WechatVaultDataError, WechatVaultService, type WechatBridgeConfig } from './wechat-vault.js';
+import { WechatToolsStore } from './wechat-tools.js';
 import { DailyDigestStore } from './daily-digest.js';
 import { TravelStore, type GenerateTripRequest, type TripPlan } from './travel.js';
 import { amapPlanRoute, amapSearchPoi } from '../capabilities/amap.js';
-import { BackgroundScheduler } from './scheduler.js';
+import { BackgroundScheduler, validateScheduleRule } from './scheduler.js';
 
 const DSH_KEY_META: Array<{
   key:
@@ -163,7 +165,17 @@ async function buildDshSearchView() {
 
 const PORT = Number(process.env.XIAOHULU_PORT || 17865);
 const HOST = '127.0.0.1';
-const KERNEL_VERSION = '2.4.0';
+const KERNEL_VERSION = '2.8.0';
+const MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MB max (covers up to 4 compressed screenshots safely)
+
+class HttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 /** Safe logging — swallows EPIPE when launched detached from a closed terminal. */
 function log(...args: unknown[]): void {
@@ -193,8 +205,46 @@ const nodeHost: CapabilityHost = {
     }
   },
   async openPath(target: string) {
+    const clean = (target ?? '').trim();
+    if (!clean || /[\r\n\0]/.test(clean)) {
+      return { ok: false, error: '无效的打开目标' };
+    }
     try {
-      spawn('cmd', ['/c', 'start', '', target], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      // Strictly allow ONLY valid http(s) URLs (via url.dll without cmd.exe shell) or existing local paths
+      if (/^https?:\/\//i.test(clean)) {
+        const parsed = new URL(clean);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return { ok: false, error: '仅支持打开 http/https 链接或本地文件' };
+        }
+        if (process.platform === 'win32') {
+          spawn('rundll32.exe', ['url.dll,FileProtocolHandler', parsed.toString()], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+            shell: false,
+          }).unref();
+        } else {
+          const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+          spawn(opener, [parsed.toString()], { detached: true, stdio: 'ignore', shell: false }).unref();
+        }
+        return { ok: true };
+      }
+
+      const resolved = path.resolve(clean);
+      if (!existsSync(resolved)) {
+        return { ok: false, error: `本地路径不存在：${resolved}` };
+      }
+      if (process.platform === 'win32') {
+        spawn('explorer.exe', [resolved], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          shell: false,
+        }).unref();
+      } else {
+        const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+        spawn(opener, [resolved], { detached: true, stdio: 'ignore', shell: false }).unref();
+      }
       return { ok: true };
     } catch (err) {
       return { ok: false, error: (err as Error).message };
@@ -223,18 +273,29 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
+    ...(status === 413 ? { Connection: 'close' } : {}),
   });
   res.end(body);
 }
 
 async function readBody<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_BODY_BYTES) {
+      throw new HttpError(413, '请求体过大（单次上限 16MB）');
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {} as T;
-  return JSON.parse(raw) as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new HttpError(400, '请求体不是合法的 JSON 格式');
+  }
 }
 
 export type AskIntent = 'free' | 'oa' | 'mem' | 'trip' | 'files';
@@ -332,11 +393,23 @@ async function main() {
   const notesStore = new NotesStore(homeDir);
   await notesStore.load();
 
+  // Wire active desktop sticky notes into the in-process LBM-Native Harness (zero external hook injection)
+  kernel.setHarnessProviders({
+    getActiveNotes: () =>
+      notesStore
+        .list()
+        .filter((n) => n.visible)
+        .map((n) => ({ title: n.title, content: n.content })),
+  });
+
   const wechatStore = new WechatStore(homeDir);
   await wechatStore.load();
 
   const wechatVault = new WechatVaultService(homeDir);
   await wechatVault.load();
+
+  const wechatToolsStore = new WechatToolsStore(homeDir);
+  await wechatToolsStore.load();
 
   const dailyDigestStore = new DailyDigestStore(homeDir);
   await dailyDigestStore.load();
@@ -370,14 +443,84 @@ async function main() {
     });
   }
 
-  // Lightweight local schedule store (ready for Stage 3 cron runner)
+  // Lightweight local schedule store + execution run log (surfaces proactive reminders on Home!)
   const schedulesFile = path.join(homeDir, 'schedules.json');
+  const scheduleRunsFile = path.join(homeDir, 'schedule-runs.json');
   interface ScheduleItem {
     id: string;
     name: string;
     cron: string;
     prompt: string;
     enabled: boolean;
+  }
+  interface ScheduleRunRecord {
+    id: string;
+    scheduleId: string;
+    name: string;
+    cron: string;
+    ranAt: string;
+    status: 'ok' | 'error';
+    summary: string;
+    fullAnswer: string;
+    trigger: 'auto' | 'manual';
+  }
+  async function loadScheduleRuns(): Promise<ScheduleRunRecord[]> {
+    try {
+      const raw = await fs.readFile(scheduleRunsFile, 'utf8');
+      const parsed = JSON.parse(raw) as { items?: ScheduleRunRecord[] };
+      if (Array.isArray(parsed?.items)) return parsed.items;
+    } catch {
+      /* empty */
+    }
+    return [];
+  }
+  async function appendScheduleRun(rec: ScheduleRunRecord): Promise<ScheduleRunRecord[]> {
+    const existing = await loadScheduleRuns();
+    const next = [rec, ...existing].slice(0, 25);
+    await fs.mkdir(homeDir, { recursive: true });
+    await fs.writeFile(scheduleRunsFile, JSON.stringify({ version: 1, items: next }, null, 2), 'utf8');
+    return next;
+  }
+  async function executeScheduleAndRecord(
+    task: ScheduleItem,
+    trigger: 'auto' | 'manual',
+  ): Promise<{ run: ScheduleRunRecord; items: ScheduleRunRecord[] }> {
+    try {
+      const response = await kernel.handle(task.prompt);
+      const ans = (response.result.answer || '').trim();
+      const ok = Boolean(ans) && response.route !== 'fallback';
+      if (ok) {
+        void lbmIngestNote(`[定时任务·${task.name}]\n${ans}`, 'chat');
+      }
+      const cleanOneLine = ans.replace(/[#>*`\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const run: ScheduleRunRecord = {
+        id: `run_${Date.now().toString(36)}`,
+        scheduleId: task.id,
+        name: task.name,
+        cron: task.cron,
+        ranAt: new Date().toISOString(),
+        status: ok ? 'ok' : 'error',
+        summary: cleanOneLine.slice(0, 110) || '执行完成（无正文输出）',
+        fullAnswer: ans.slice(0, 4000),
+        trigger,
+      };
+      const items = await appendScheduleRun(run);
+      return { run, items };
+    } catch (err) {
+      const run: ScheduleRunRecord = {
+        id: `run_${Date.now().toString(36)}`,
+        scheduleId: task.id,
+        name: task.name,
+        cron: task.cron,
+        ranAt: new Date().toISOString(),
+        status: 'error',
+        summary: `执行失败：${(err as Error).message}`.slice(0, 110),
+        fullAnswer: (err as Error).message,
+        trigger,
+      };
+      const items = await appendScheduleRun(run);
+      return { run, items };
+    }
   }
   async function loadSchedules(): Promise<ScheduleItem[]> {
     try {
@@ -432,6 +575,7 @@ async function main() {
           ...st,
           mcpServers: mcpBridge.listServers(),
           lbm,
+          harness: kernel.harness.getConfig(),
           notesCount: notesStore.list().length,
           skillsCount: kernel.skills.list().filter((s) => s.enabled).length,
           wechatCount: wechatStore.list().length,
@@ -441,12 +585,27 @@ async function main() {
         });
       }
 
+      if (req.method === 'GET' && pathname === '/api/harness/config') {
+        const lbm = await lbmStatus();
+        return sendJson(res, 200, {
+          config: kernel.harness.getConfig(),
+          lbm,
+          mode: 'in-process-lbm-native',
+        });
+      }
+
+      if (req.method === 'PUT' && pathname === '/api/harness/config') {
+        const body = await readBody<Partial<HarnessConfig>>(req);
+        const updated = await kernel.updateHarnessConfig(body);
+        return sendJson(res, 200, { ok: true, config: updated });
+      }
+
       if (req.method === 'POST' && pathname === '/api/host/open') {
         const body = await readBody<{ target?: string }>(req);
         const target = (body.target ?? '').trim();
         if (!target) return sendJson(res, 400, { ok: false, error: 'missing target' });
         const out = await nodeHost.openPath(target);
-        return sendJson(res, 200, out);
+        return sendJson(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && pathname === '/api/ask/stream') {
@@ -490,8 +649,6 @@ async function main() {
             images,
           );
           if (response.result.answer && response.route !== 'fallback') {
-            const archiveText = `[小葫芦问答]\n问：${images.length > 0 ? `[识图] ${raw}` : raw}\n答：${response.result.answer}`;
-            void lbmIngestNote(archiveText, 'chat');
             void dailyDigestStore.recordIfValuable(raw, response.result.answer, response.route, kernel.llmClient, {
               hasImage: images.length > 0,
               imageName: body.imageName,
@@ -529,10 +686,8 @@ async function main() {
 
         const response = await kernel.handle(fullPrompt, undefined, images);
 
-        // Background archive into LBM + Today Digest + WeChat Auto-Capture
+        // Background Today Digest + WeChat Auto-Capture (LBM chat archive is handled by Harness PostTurn)
         if (response.result.answer && response.route !== 'fallback') {
-          const archiveText = `[小葫芦问答]\n问：${images.length > 0 ? `[识图] ${raw}` : raw}\n答：${response.result.answer}`;
-          void lbmIngestNote(archiveText, 'chat');
           void dailyDigestStore.recordIfValuable(raw, response.result.answer, response.route, kernel.llmClient, {
             hasImage: images.length > 0,
             imageName: body.imageName,
@@ -826,14 +981,22 @@ async function main() {
 
       if (req.method === 'POST' && pathname === '/api/travel/plan') {
         const body = await readBody<Partial<GenerateTripRequest>>(req);
+        const destination = String(body.destination ?? '').trim();
+        if (!destination) {
+          return sendJson(res, 400, { error: '请填写旅行目的地' });
+        }
+        const rawDays = Number(body.daysCount);
+        const daysCount = Number.isFinite(rawDays) ? Math.max(1, Math.min(14, Math.round(rawDays))) : 3;
+        const rawBudget = Number(body.budget);
+        const budget = Number.isFinite(rawBudget) ? Math.max(0, Math.min(500_000, Math.round(rawBudget))) : 2500;
         const travelSkill = kernel.skills.list().find((s) => s.id === 'travel-planner')?.body;
         const trip = await travelStore.generate(
           {
-            destination: String(body.destination ?? ''),
-            daysCount: Number(body.daysCount ?? 3),
-            budget: Number(body.budget ?? 2500),
-            companions: String(body.companions ?? '两人/自由行'),
-            style: String(body.style ?? '顺路慢逛 + 地道美食'),
+            destination,
+            daysCount,
+            budget,
+            companions: String(body.companions ?? '两人/自由行').slice(0, 60),
+            style: String(body.style ?? '顺路慢逛 + 地道美食').slice(0, 120),
           },
           kernel.llmClient,
           travelSkill,
@@ -961,8 +1124,12 @@ async function main() {
         if (!dirPath.trim()) {
           return sendJson(res, 400, { error: '请提供目录路径 path' });
         }
-        const listing = await listDirectory(dirPath);
-        return sendJson(res, 200, listing);
+        try {
+          const listing = await listDirectory(dirPath);
+          return sendJson(res, 200, listing);
+        } catch (err) {
+          throw new HttpError(400, (err as Error).message);
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/fs/analyze') {
@@ -970,8 +1137,17 @@ async function main() {
         if (!body.path?.trim()) {
           return sendJson(res, 400, { error: '请先选择一个文件夹' });
         }
+        const targetDir = path.resolve(body.path.trim());
+        try {
+          const st = await fs.stat(targetDir);
+          if (!st.isDirectory()) {
+            return sendJson(res, 400, { error: `目标路径不是文件夹：${targetDir}` });
+          }
+        } catch {
+          return sendJson(res, 400, { error: `目录不存在或无法访问：${targetDir}` });
+        }
         const orgSkill = kernel.skills.list().find((s) => s.id === 'office-file-organizer')?.body;
-        const plan = await analyzeDirectory(body.path.trim(), kernel.llmClient, orgSkill);
+        const plan = await analyzeDirectory(targetDir, kernel.llmClient, orgSkill);
         return sendJson(res, 200, { ok: true, plan });
       }
 
@@ -1007,16 +1183,52 @@ async function main() {
 
       // ── WeChat Local Vault & Daily Report (via decoupled wechat-lbm-bridge) ──
       if (req.method === 'GET' && pathname === '/api/wechat-vault/status') {
-        const [st, evs] = await Promise.all([wechatVault.getStatus(), wechatVault.getEvents()]);
+        const [st, evs, structuredDay] = await Promise.all([
+          wechatVault.getStatus(),
+          wechatVault.getEvents(),
+          wechatVault.getStructuredDay(),
+        ]);
+        let tools = wechatToolsStore.getSnapshot();
+        if (tools.items.length === 0 && evs.items.length > 0) {
+          tools = await wechatToolsStore.scanFromBridgeDir(wechatVault.getBridgeDir());
+        }
         return sendJson(res, 200, {
           ...st,
-          todayEvents: evs.items.slice(0, 40),
+          todayEvents: evs.items.slice(0, 60),
+          structuredDay,
           reports: wechatVault.listReports(),
+          tools,
         });
       }
 
+      if (req.method === 'GET' && pathname === '/api/wechat-vault/tools') {
+        let tools = wechatToolsStore.getSnapshot();
+        if (tools.items.length === 0) {
+          tools = await wechatToolsStore.scanFromBridgeDir(wechatVault.getBridgeDir());
+        }
+        return sendJson(res, 200, { ok: true, tools });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/wechat-vault/tools/refresh') {
+        const body = await readBody<{ enrich?: boolean; chatFilter?: string[] }>(req);
+        let tools = await wechatToolsStore.scanFromBridgeDir(wechatVault.getBridgeDir(), {
+          chatFilter: Array.isArray(body.chatFilter) ? body.chatFilter : undefined,
+        });
+        if (body.enrich && kernel.llmClient) {
+          tools = await wechatToolsStore.enrichWithLLM(kernel.llmClient);
+        }
+        return sendJson(res, 200, { ok: true, tools });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/wechat-vault/sessions') {
+        const limit = Number(url.searchParams.get('limit') || 120);
+        const out = await wechatVault.listSessions(Number.isFinite(limit) ? limit : 120);
+        return sendJson(res, 200, out);
+      }
+
       if (req.method === 'POST' && pathname === '/api/wechat-vault/discover') {
-        const out = await wechatVault.discover();
+        const body = await readBody<{ dbRoot?: string }>(req);
+        const out = await wechatVault.discover(body.dbRoot);
         return sendJson(res, 200, out);
       }
 
@@ -1029,19 +1241,30 @@ async function main() {
       if (req.method === 'POST' && pathname === '/api/wechat-vault/sync') {
         const body = await readBody<{ dryRun?: boolean; skipCapture?: boolean }>(req);
         const out = await wechatVault.runSync(body);
+        if (out.ok && !body.dryRun) {
+          void wechatToolsStore.scanFromBridgeDir(wechatVault.getBridgeDir());
+        }
         return sendJson(res, 200, out);
       }
 
       if (req.method === 'POST' && pathname === '/api/wechat-vault/report/generate') {
-        const body = await readBody<{ date?: string }>(req);
+        const body = await readBody<{ date?: string; targetChats?: string[] }>(req);
         const wxSkill = kernel.skills.list().find((s) => s.id === 'wechat-review')?.body;
-        const report = await wechatVault.generateDailyReport(
-          body.date,
-          kernel.llmClient,
-          wechatStore.list(),
-          wxSkill,
-        );
-        return sendJson(res, 200, { ok: true, report, reports: wechatVault.listReports() });
+        try {
+          const out = await wechatVault.generatePerGroupReports(
+            body.date,
+            kernel.llmClient,
+            wxSkill,
+            Array.isArray(body.targetChats) ? body.targetChats : undefined,
+          );
+          const tools = await wechatToolsStore.scanFromBridgeDir(wechatVault.getBridgeDir());
+          return sendJson(res, 200, { ok: true, ...out, tools });
+        } catch (err) {
+          if (err instanceof WechatVaultDataError) {
+            return sendJson(res, err.status, { error: err.message });
+          }
+          throw err;
+        }
       }
 
       const wxReportMatch = pathname.match(/^\/api\/wechat-vault\/reports\/([^/]+)$/);
@@ -1064,7 +1287,11 @@ async function main() {
 
       if (req.method === 'POST' && pathname === '/api/wechat/fetch') {
         const body = await readBody<{ url?: string }>(req);
-        const article = await wechatStore.fetchAndSave(mcpBridge, body.url ?? '', kernel.llmClient);
+        const articleUrl = (body.url ?? '').trim();
+        if (!/^https?:\/\//i.test(articleUrl)) {
+          return sendJson(res, 400, { error: '请输入完整的 http(s):// 文章链接' });
+        }
+        const article = await wechatStore.fetchAndSave(mcpBridge, articleUrl, kernel.llmClient);
         return sendJson(res, 200, { ok: true, article, items: wechatStore.list() });
       }
 
@@ -1104,20 +1331,43 @@ async function main() {
         return sendJson(res, 200, out);
       }
 
-      // ── Schedules (Stage 1 foundation) ──────────────────────
+      // ── Schedules & Proactive Execution History ─────────────
       if (req.method === 'GET' && pathname === '/api/schedules') {
         return sendJson(res, 200, { items: await loadSchedules() });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/schedules/runs') {
+        return sendJson(res, 200, { items: await loadScheduleRuns() });
+      }
+
+      const schRunMatch = pathname.match(/^\/api\/schedules\/([^/]+)\/run$/);
+      if (schRunMatch && req.method === 'POST') {
+        const id = decodeURIComponent(schRunMatch[1]!);
+        const all = await loadSchedules();
+        const found = all.find((x) => x.id === id);
+        if (!found) return sendJson(res, 404, { error: '未找到该定时任务' });
+        const out = await executeScheduleAndRecord(found, 'manual');
+        return sendJson(res, 200, { ok: true, ...out });
       }
 
       if (req.method === 'POST' && pathname === '/api/schedules') {
         const body = await readBody<{ items?: ScheduleItem[] }>(req);
         const items = Array.isArray(body.items) ? body.items : [];
+        for (const item of items) {
+          const check = validateScheduleRule(item.cron ?? '');
+          if (!check.ok) {
+            return sendJson(res, 400, { error: check.error || '定时规则格式不正确' });
+          }
+        }
         await fs.writeFile(schedulesFile, JSON.stringify({ version: 1, items }, null, 2), 'utf8');
         return sendJson(res, 200, { ok: true, items });
       }
 
       sendJson(res, 404, { error: `Unknown endpoint: ${pathname}` });
     } catch (err) {
+      if (err instanceof HttpError) {
+        return sendJson(res, err.status, { error: err.message });
+      }
       log('API error:', pathname, (err as Error).message);
       sendJson(res, 500, { error: (err as Error).message });
     }
@@ -1127,14 +1377,11 @@ async function main() {
   process.on('unhandledRejection', (err) => log('unhandledRejection:', String(err)));
 
   const scheduler = new BackgroundScheduler({
-    getProfileAutoConfig: () => {
-      const p = kernel.profile.get();
-      return {
-        enabled: p.autoUpdateEnabled,
-        hour: p.autoUpdateHour,
-        lastDate: p.lastAutoUpdateDate,
-      };
-    },
+    // 画像功能当前已暂缓移出主导航，暂停每日 18:00 后台静默进化，避免空耗 token 或静默报错
+    getProfileAutoConfig: () => ({
+      enabled: false,
+      hour: 18,
+    }),
     runProfileAutoEvolve: async () => {
       const out = await runPersonaEvolution('auto-18:00');
       log(
@@ -1143,10 +1390,7 @@ async function main() {
     },
     loadSchedules,
     runScheduleTask: async (task) => {
-      const response = await kernel.handle(task.prompt);
-      if (response.result.answer && response.route !== 'fallback') {
-        void lbmIngestNote(`[定时任务·${task.name}]\n${response.result.answer}`, 'chat');
-      }
+      await executeScheduleAndRecord(task, 'auto');
     },
     log,
   });

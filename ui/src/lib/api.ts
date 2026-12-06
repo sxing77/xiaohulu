@@ -296,14 +296,93 @@ export interface WechatStandardEvent {
   mediaPath?: string;
 }
 
+export interface WechatChatGroupSummary {
+  chat: string;
+  chatType: 'group' | 'private' | 'favorite' | 'pending';
+  count: number;
+  lastTime: string;
+  preview: string;
+  topSenders: Array<{ name: string; count: number }>;
+  kinds: Record<string, number>;
+  items: WechatStandardEvent[];
+}
+
+export interface WechatStructuredDay {
+  date: string;
+  totalEvents: number;
+  chats: WechatChatGroupSummary[];
+}
+
+export interface WechatSessionItem {
+  id: string;
+  name: string;
+  chatType: 'group' | 'private' | 'official_account' | 'folded';
+  unreadCount?: number;
+  lastTime?: string;
+}
+
+export interface WechatDailyReportStats {
+  messageCount: number;
+  uniqueSenders: number;
+  peakHour?: string;
+  topSenders: Array<{ name: string; count: number }>;
+  hotWords: string[];
+  domains: string[];
+}
+
 export interface WechatDailyReport {
   id: string;
   date: string;
+  chatName?: string;
   title: string;
   markdown: string;
   eventsCount: number;
+  sourceSummary?: string;
+  targetChats?: string[];
+  stats?: WechatDailyReportStats;
   createdAt: string;
   syncedToLbm: boolean;
+}
+
+export interface WechatToolQuote {
+  sender: string;
+  chat: string;
+  date: string;
+  text: string;
+}
+
+export interface WechatToolEntry {
+  id: string;
+  name: string;
+  category: string;
+  mentions: number;
+  uniqueSenders: number;
+  chats: string[];
+  dates: string[];
+  lastSeen: string;
+  urls: string[];
+  summary: string;
+  communityVerdict: string;
+  quotes: WechatToolQuote[];
+}
+
+export interface WechatToolRadarSnapshot {
+  updatedAt: string;
+  totalEventsScanned: number;
+  totalDaysScanned: number;
+  items: WechatToolEntry[];
+}
+
+export interface ScheduleRunRecord {
+  id: string;
+  scheduleId: string;
+  name: string;
+  cron: string;
+  ranAt: string;
+  status: 'ok' | 'error';
+  summary: string;
+  fullAnswer: string;
+  trigger: 'auto' | 'manual';
 }
 
 export interface WechatVaultStatusResponse {
@@ -321,7 +400,9 @@ export interface WechatVaultStatusResponse {
   todayEventsCount?: number;
   config?: WechatBridgeConfig;
   todayEvents: WechatStandardEvent[];
+  structuredDay?: WechatStructuredDay;
   reports: WechatDailyReport[];
+  tools?: WechatToolRadarSnapshot;
   error?: string;
 }
 
@@ -512,9 +593,27 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
+export interface HarnessConfig {
+  hotWindowTurns: 0 | 2;
+  autoRecall: boolean;
+  autoRecallLimit: number;
+  autoStash: boolean;
+  stashThresholdChars: number;
+  autoArchive: boolean;
+}
+
 export const api = {
   health: () => req<{ ok: boolean }>('/api/health'),
   status: () => req<StatusResponse>('/api/status'),
+  getHarnessConfig: () =>
+    req<{ config: HarnessConfig; lbm: { available: boolean; summary: string }; mode: string }>(
+      '/api/harness/config',
+    ),
+  saveHarnessConfig: (patch: Partial<HarnessConfig>) =>
+    req<{ ok: boolean; config: HarnessConfig }>('/api/harness/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
   openExternal: (target: string) =>
     req<{ ok: boolean; error?: string }>('/api/host/open', {
       method: 'POST',
@@ -536,7 +635,7 @@ export const api = {
     utterance: string,
     contextText: string | undefined,
     onEvent: (ev: StreamEvent) => void,
-    media?: { images?: string[]; imageName?: string; intent?: AskIntent },
+    media?: { images?: string[]; imageName?: string; intent?: AskIntent; signal?: AbortSignal },
     intent?: AskIntent,
   ): Promise<KernelResponse | null> {
     const resolvedIntent = intent ?? media?.intent;
@@ -550,6 +649,7 @@ export const api = {
         imageName: media?.imageName,
         intent: resolvedIntent,
       }),
+      signal: media?.signal,
     });
     if (!res.ok || !res.body) {
       const txt = await res.text().catch(() => '');
@@ -646,6 +746,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ items }),
     }),
+  getScheduleRuns: () => req<{ items: ScheduleRunRecord[] }>('/api/schedules/runs'),
+  runScheduleNow: (id: string) =>
+    req<{ ok: boolean; run: ScheduleRunRecord; items: ScheduleRunRecord[] }>(
+      `/api/schedules/${encodeURIComponent(id)}/run`,
+      { method: 'POST' },
+    ),
   listSkills: () => req<{ skills: SkillItem[]; skillsDir: string }>('/api/skills'),
   saveSkill: (payload: {
     id?: string;
@@ -826,9 +932,29 @@ export const api = {
     ),
   // WeChat Local Vault & Daily Report
   getWechatVaultStatus: () => req<WechatVaultStatusResponse>('/api/wechat-vault/status'),
-  discoverWechatAccounts: () =>
-    req<{ ok: boolean; stdout: string; stderr: string; data?: unknown }>('/api/wechat-vault/discover', {
+  listWechatSessions: (limit = 120) =>
+    req<{ ok: boolean; sessions: WechatSessionItem[]; error?: string }>(
+      `/api/wechat-vault/sessions?limit=${limit}`,
+    ),
+  discoverWechatAccounts: (dbRoot?: string) =>
+    req<{
+      ok: boolean;
+      stdout: string;
+      stderr: string;
+      data?: {
+        accounts?: Array<{
+          source_id?: string;
+          chat_databases?: number;
+          account_dir?: string;
+          db_root?: string;
+          last_active?: string;
+        }>;
+        weixin_processes?: number[];
+        memory_read?: boolean;
+      };
+    }>('/api/wechat-vault/discover', {
       method: 'POST',
+      body: JSON.stringify(typeof dbRoot === 'string' ? { dbRoot } : {}),
     }),
   saveWechatVaultConfig: (patch: Partial<WechatBridgeConfig>) =>
     req<{ ok: boolean; config?: WechatBridgeConfig; error?: string }>('/api/wechat-vault/config', {
@@ -840,14 +966,30 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
     }),
-  generateWechatReport: (date?: string) =>
-    req<{ ok: boolean; report: WechatDailyReport; reports: WechatDailyReport[] }>(
+  generateWechatReport: (opts?: { date?: string; targetChats?: string[] } | string) => {
+    const payload = typeof opts === 'string' ? { date: opts } : (opts ?? {});
+    return req<{
+      ok: boolean;
+      report: WechatDailyReport;
+      generated?: WechatDailyReport[];
+      skipped?: string[];
+      reports: WechatDailyReport[];
+      tools?: WechatToolRadarSnapshot;
+    }>(
       '/api/wechat-vault/report/generate',
       {
         method: 'POST',
-        body: JSON.stringify({ date }),
+        body: JSON.stringify(payload),
       },
-    ),
+    );
+  },
+  getWechatTools: () =>
+    req<{ ok: boolean; tools: WechatToolRadarSnapshot }>('/api/wechat-vault/tools'),
+  refreshWechatTools: (opts?: { enrich?: boolean; chatFilter?: string[] }) =>
+    req<{ ok: boolean; tools: WechatToolRadarSnapshot }>('/api/wechat-vault/tools/refresh', {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
   deleteWechatReport: (id: string) =>
     req<{ ok: boolean; reports: WechatDailyReport[] }>(
       `/api/wechat-vault/reports/${encodeURIComponent(id)}`,

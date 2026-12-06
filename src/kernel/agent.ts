@@ -38,6 +38,7 @@ import type { MemoryStore } from './memory.js';
 import { TRACK_LABEL } from './memory.js';
 import type { SkillStore } from './skills.js';
 import type { ProfileStore } from './profile.js';
+import { LbmNativeHarness } from './harness/pipeline.js';
 
 /** 单次请求最多几轮工具调用 —— 防止模型绕圈。 */
 const MAX_TOOL_ROUNDS = 6;
@@ -175,6 +176,10 @@ export interface AgentDeps {
    * 缺省行为也不同：没 consent 一律拒绝；没 ask 则如实返回「问不到」，
    * 由能力自己决定是降级还是放弃 —— 内核不替它猜。
    */
+  /**
+   * LBM-Native 内置无损执行管线（发问前指针自动召回 + 大输出自动卸载 + 零压缩微热窗）。
+   */
+  harness?: LbmNativeHarness;
   ask?: AskFn;
 }
 
@@ -226,6 +231,7 @@ function buildSystemPrompt(
   memoryBlock: string,
   skillsBlock: string,
   profileBlock: string,
+  harnessBlock: string,
 ): string {
   const tools = registry
     .list()
@@ -259,6 +265,10 @@ ${tools || '  （暂无）'}
 - 数字、时间、人名必须以工具返回为准。
 - 不确定的事就说「不确定」。
 
+## LBM 无损记忆总线（重要）
+- 你接入了本地 **LBM（Lossless Block Memory）** 外挂无损记忆库，与用户的 Antigravity / Codex / 微信沉淀共享记忆。
+- 下方如出现 \`[LBM Auto-Recall]\` 指针，或工具返回里出现 \`lbmAutoStashed: true\` 与 \`refId\`，说明完整原文已无损存盘；**需要核对原话、代码、数字或细节时，直接调用 \`lbm_search\` 并传入 \`refId\` 展开原文**，不要凭截断摘要猜。
+
 ## 回答风格与易读排版
 - 界面支持完整 Markdown 渲染，请用**高扫读性排版**，拒绝一整坨文字墙：
   1. **结论先行**：第一句直接给核心结论，关键数字、涨跌幅、日期、时间点用 **加粗**。
@@ -267,7 +277,7 @@ ${tools || '  （暂无）'}
   4. **要点提醒**：最重要的风险提醒、操作建议或一句话总结，可用引用块（\`>\`）突出。
 - 说人话、克制篇幅，别写无意义的客套话或长篇小作文。
 - 用中文，除非用户用别的语言。
-${profileBlock ? '\n## 主人画像（长期了解，请顺势贴合但不要刻意背诵）\n' + profileBlock + '\n' : ''}${skillsBlock ? '\n' + skillsBlock + '\n' : ''}${memoryBlock ? '\n## 关于用户（相关记忆）\n' + memoryBlock + '\n' : ''}`;
+${profileBlock ? '\n## 主人画像（长期了解，请顺势贴合但不要刻意背诵）\n' + profileBlock + '\n' : ''}${skillsBlock ? '\n' + skillsBlock + '\n' : ''}${harnessBlock ? '\n## 实时上下文与 LBM 记忆指针\n' + harnessBlock + '\n' : ''}${memoryBlock ? '\n## 关于用户（本地短记）\n' + memoryBlock + '\n' : ''}`;
 }
 
 /**
@@ -336,8 +346,11 @@ export class Agent {
   private triedModels = new Set<string>();
   /** 因白名单被拦下的模型（供日志告警，避免静默） */
   private blockedModels: string[] = [];
+  private harness: LbmNativeHarness;
 
-  constructor(private deps: AgentDeps) {}
+  constructor(private deps: AgentDeps) {
+    this.harness = deps.harness ?? new LbmNativeHarness();
+  }
 
   /** 是否接了模型 —— 决定走 agent 还是兜底。 */
   get hasLLM(): boolean {
@@ -493,6 +506,21 @@ export class Agent {
     }
     const t0 = Date.now();
 
+    // 阶段 1：PreInvocation LBM Auto-Recall（内置原生调用，0 LLM Token，企业终端零注入风险）
+    const preInvoke = await this.harness.preInvoke(utterance);
+    if (preInvoke.recallHits.length > 0) {
+      onEvent?.({
+        type: 'status',
+        message: `LBM 自动召回 ${preInvoke.recallHits.length} 条无损记忆指针（${preInvoke.elapsedMs}ms）…`,
+      });
+      notes.push(
+        `LBM Auto-Recall 命中 ${preInvoke.recallHits.length} 条指针（${preInvoke.elapsedMs}ms）：${preInvoke.recallHits
+          .slice(0, 3)
+          .map((h) => h.refId)
+          .join(', ')}`,
+      );
+    }
+
     // 召回相关记忆与匹配的 SKILL.md 技能，注入系统提示
     const recalled = this.deps.memory.recall(utterance, 4);
     const memoryBlock = recalled.length
@@ -522,12 +550,20 @@ export class Agent {
         ]
       : utterance;
 
+    // 零压缩微热窗（0 或 2 轮原文，绝不做有损摘要压缩；完整历史全部无损归档在 LBM）
+    const hotWindowMsgs = this.harness.sliceHotWindow(history);
     const messages: ChatMessage[] = [
       {
         role: 'system',
-        content: buildSystemPrompt(this.deps.registry, memoryBlock, skillMatch.block, profileBlock),
+        content: buildSystemPrompt(
+          this.deps.registry,
+          memoryBlock,
+          skillMatch.block,
+          profileBlock,
+          preInvoke.promptBlock,
+        ),
       },
-      ...history.slice(-6).map((h) => ({ role: h.role, content: h.text }) as ChatMessage),
+      ...hotWindowMsgs,
       { role: 'user', content: userContent },
     ];
 
@@ -723,11 +759,9 @@ export class Agent {
           continue;
         }
 
-        let params: Record<string, unknown> = {};
-        try {
-          params = call.function.arguments ? JSON.parse(call.function.arguments) : {};
-        } catch {
-          notes.push(`工具 ${capId} 参数解析失败，按空参数执行`);
+        const { params, parseError } = this.harness.parseToolArgs(call.function.arguments);
+        if (parseError) {
+          notes.push(`工具 ${capId} 参数解析异常，按兼容模式执行`);
         }
 
         notes.push(`调用 ${capId}(${JSON.stringify(params)})`);
@@ -764,13 +798,17 @@ export class Agent {
             notes.push(`${capId} 未获授权，未执行`);
             result = deniedResult(cap.name, buildActionLabel(cap, params), decision.reason);
           } else {
-            result = await cap.run({
+            const execRes = await this.harness.executeToolSafely(cap, {
               utterance,
               params,
               host: this.deps.host,
               consent: this.deps.consent,
               ask: this.deps.ask,
             });
+            result = execRes.result;
+            if (execRes.retried) {
+              notes.push(`${capId} 瞬时波动，管线已自动重试并成功`);
+            }
           }
         } catch (err) {
           const msg = (err as Error).message;
@@ -796,17 +834,17 @@ export class Agent {
         if (result.limits?.caveats) limits.caveats.push(...result.limits.caveats);
         if (result.limits?.freshness) limits.freshness.push(result.limits.freshness);
 
-        // 把结构化结果 + 简短结论回喂给模型，让它组织语言
+        // 阶段 2：PostTool LBM Auto-Stash（>3KB 工具输出自动无损卸载进 LBM stash，只把精简预览+refId 喂给模型）
+        const spill = await this.harness.postToolSpill(cap.id, cap.name, result);
+        if (spill.stashed && spill.refId) {
+          notes.push(`LBM Auto-Stash 卸载 ${capId} 大输出 → ${spill.refId}（省 ${spill.savedChars} 字符）`);
+        }
+
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
           name: capId,
-          content: JSON.stringify({
-            summary: result.answer,
-            confidence: result.confidence,
-            data: result.data ?? null,
-            gaps: result.limits?.gaps ?? [],
-          }),
+          content: spill.content,
         });
       }
     }

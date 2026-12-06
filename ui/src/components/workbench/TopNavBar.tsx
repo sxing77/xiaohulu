@@ -1,11 +1,4 @@
-import {
-  Compass,
-  FolderKanban,
-  MessageCircle,
-  MessageSquare,
-  Plus,
-  Settings,
-} from 'lucide-react';
+import { Plus, Settings } from 'lucide-react';
 import { GourdIcon } from '../GourdIcon';
 import type { StatusResponse } from '../../lib/api';
 import type { Scene, SettingsTab } from './types';
@@ -38,65 +31,60 @@ export function TopNavBar({
   const scenes: Array<{
     id: Scene;
     label: string;
-    icon: typeof MessageSquare;
     badge?: number;
   }> = [
-    { id: 'ask', label: '对话', icon: MessageSquare },
-    { id: 'wechat', label: '微信', icon: MessageCircle, badge: wechatCount > 0 ? wechatCount : undefined },
-    { id: 'files', label: '文件与便签', icon: FolderKanban, badge: notesCount > 0 ? notesCount : undefined },
-    { id: 'travel', label: '旅行地图', icon: Compass, badge: tripsCount > 0 ? tripsCount : undefined },
+    { id: 'ask', label: '今日陪伴' },
+    { id: 'wechat', label: '微信日报', badge: wechatCount > 0 ? wechatCount : undefined },
+    { id: 'files', label: '便签与记忆', badge: notesCount > 0 ? notesCount : undefined },
+    { id: 'travel', label: '旅行地图', badge: tripsCount > 0 ? tripsCount : undefined },
   ];
 
+  const hasActiveServices = connectedMcpCount > 0 || activeSchedulesCount > 0;
   const modelLabel = status?.llmConfigured
     ? status.llmModel || status.llmLabel || '模型在线'
     : '未配置模型';
-  const hasActiveServices = connectedMcpCount > 0 || activeSchedulesCount > 0;
 
   return (
-    <header className="min-h-[46px] shrink-0 flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-[#e2e5ec] bg-white flex-wrap select-none z-15">
-      {/* Left: Brand + Live Model / Vision / LBM Status Pill */}
-      <div className="flex items-center gap-2 min-w-0">
-        <div className="inline-flex items-center gap-2 font-semibold text-[13px] tracking-[-0.01em] text-[#161922] whitespace-nowrap shrink-0">
-          <span className="w-6 h-6 rounded-[7px] inline-flex items-center justify-center bg-[#d95d39]/10 border border-[#d95d39]/22">
-            <GourdIcon className="w-4 h-4 shrink-0" />
+    <header className="min-h-[56px] shrink-0 flex items-center justify-between gap-3 px-5 py-2 border-b border-[#e8e3d8]/80 bg-[#fffaf2]/88 backdrop-blur-md flex-wrap select-none z-20">
+      {/* Left: Brand Lockup + Live LBM Pill */}
+      <div className="flex items-center gap-3 min-w-0 flex-wrap">
+        <button
+          type="button"
+          onClick={() => onSceneChange('ask')}
+          className="inline-flex items-center gap-2.5 text-[#302c25] whitespace-nowrap shrink-0 cursor-pointer"
+          title={`小葫芦 · 当前模型：${modelLabel}`}
+        >
+          <span className="w-[30px] h-[30px] rounded-[9px] bg-white border border-[#eee8dc] shadow-[0_2px_6px_rgba(48,44,37,0.06)] inline-flex items-center justify-center shrink-0">
+            <GourdIcon className="w-[20px] h-[20px] shrink-0" />
           </span>
-          <span>小葫芦</span>
-        </div>
+          <span className="text-[16px] font-semibold tracking-[-0.02em] text-[#302c25]">小葫芦</span>
+        </button>
 
         <button
           type="button"
           onClick={() => onOpenSettings('models')}
-          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[6px] bg-[#f7f8fa] hover:bg-[#eff1f5] border border-[#e2e5ec] hover:border-[#cfd4df] text-[11px] text-[#545b6b] transition-colors min-w-0 max-w-[210px] cursor-pointer"
-          title={
-            [
-              `当前模型：${modelLabel}`,
-              status?.visionSupported ? `识图模型：${status.visionModel || '已就绪'}` : '未配置识图模型',
-              status?.lbm.available ? `LBM：${status.lbm.summary || '就绪'}` : 'LBM 未连接',
-            ].join(' · ')
-          }
+          className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/80 hover:bg-white border border-[#eee8dc] text-[12px] text-[#8c8578] hover:text-[#302c25] transition-colors cursor-pointer"
+          title={`当前模型：${modelLabel} · ${status?.lbm.available ? 'LBM 记忆库已同步' : 'LBM 未连接'}`}
         >
           <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              status?.llmConfigured ? 'bg-[#1f7a53]' : 'bg-[#b4690e]'
+            className={`w-[7px] h-[7px] rounded-full shrink-0 ${
+              status?.lbm.available
+                ? 'bg-[#ff9955] shadow-[0_0_0_3px_rgba(255,153,85,0.22)]'
+                : 'bg-[#c5bdb0]'
             }`}
           />
-          <span className="truncate font-medium text-[#161922]">{modelLabel}</span>
-          {status?.visionSupported && (
-            <span className="inline-flex items-center gap-1 text-[10px] text-[#1f7a53] font-medium shrink-0">
-              <span className="w-1 h-1 rounded-full bg-[#1f7a53]" />
-              识图就绪
-            </span>
-          )}
+          <span className="truncate max-w-[170px]">
+            {status?.lbm.available ? '本地记忆 LBM 已同步' : modelLabel}
+          </span>
         </button>
       </div>
 
-      {/* Center: 4 Core Scene Switcher Pills ONLY */}
+      {/* Center: Warm Cream Segmented Navigation Pill */}
       <nav
         aria-label="核心场景"
-        className="flex items-center gap-0.5 p-[3px] rounded-[9px] bg-[#f7f8fa] border border-[#e2e5ec] flex-wrap"
+        className="flex items-center bg-[#f1ecdf] p-1 rounded-[13px] gap-0.5 flex-wrap"
       >
         {scenes.map((sc) => {
-          const Icon = sc.icon;
           const active = activeScene === sc.id;
           return (
             <button
@@ -104,18 +92,17 @@ export function TopNavBar({
               type="button"
               onClick={() => onSceneChange(sc.id)}
               data-scene={sc.id}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] text-[12px] font-medium whitespace-nowrap transition-all cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[9px] text-[13px] font-medium whitespace-nowrap transition-all cursor-pointer ${
                 active
-                  ? 'bg-[#181c26] text-white shadow-[0_1px_2px_rgba(0,0,0,0.10)]'
-                  : 'text-[#545b6b] hover:text-[#161922] hover:bg-[#eff1f5]'
+                  ? 'bg-white text-[#302c25] border border-[#eee8dc] shadow-[0_1px_4px_rgba(48,44,37,0.06)] font-semibold'
+                  : 'border border-transparent text-[#8c8578] hover:text-[#302c25]'
               }`}
             >
-              <Icon className="w-3.5 h-3.5 shrink-0" />
               <span>{sc.label}</span>
               {sc.badge !== undefined && (
                 <span
-                  className={`text-[10px] px-1.5 rounded-full leading-[1.5] tnum ${
-                    active ? 'bg-white/20 text-white' : 'bg-[#161922]/10 text-[#545b6b]'
+                  className={`text-[10.5px] px-1.5 rounded-full leading-[1.45] tnum ${
+                    active ? 'bg-[#fff3e6] text-[#d97630]' : 'bg-[#e6dfd1] text-[#6f685c]'
                   }`}
                 >
                   {sc.badge}
@@ -126,30 +113,27 @@ export function TopNavBar({
         })}
       </nav>
 
-      {/* Right: Quick Sticky Note + Settings Drawer Trigger */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      {/* Right: Warm Quick Note + Circular Settings Disc */}
+      <div className="flex items-center gap-2 shrink-0">
         <button
           type="button"
           onClick={() => void onCreateNote()}
-          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[7px] border border-[#d95d39]/28 bg-[#d95d39]/10 hover:bg-[#d95d39]/15 text-[#b84523] text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1 h-[34px] px-3 rounded-full border border-[#eee8dc] bg-[#f6f1e7] hover:bg-white text-[#6f685c] hover:text-[#302c25] text-[12.5px] font-medium whitespace-nowrap transition-all cursor-pointer"
         >
-          <Plus className="w-3 h-3 shrink-0" />
+          <Plus className="w-3.5 h-3.5 text-[#eb7f33] shrink-0" />
           <span>贴便签</span>
         </button>
 
         <button
           type="button"
           onClick={() => onOpenSettings('models')}
-          className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-[7px] border border-[#e2e5ec] hover:border-[#cfd4df] bg-white hover:bg-[#eff1f5] text-[#545b6b] hover:text-[#161922] text-[11.5px] font-medium whitespace-nowrap transition-colors cursor-pointer"
-          title={`已连 ${connectedMcpCount} 个 MCP · ${activeSchedulesCount} 个定时任务运行中`}
+          className="relative inline-flex items-center gap-1.5 h-[34px] px-3 rounded-full border border-[#eee8dc] bg-[#f6f1e7] hover:bg-white text-[#6f685c] hover:text-[#302c25] text-[12.5px] font-medium whitespace-nowrap transition-all cursor-pointer"
+          title={`设置 · 模型：${modelLabel} · ${connectedMcpCount} 个 MCP · ${activeSchedulesCount} 个定时任务`}
         >
           <Settings className="w-3.5 h-3.5 shrink-0" />
           <span>设置</span>
           {hasActiveServices && (
-            <span className="inline-flex items-center gap-1 text-[10px] text-[#1f7a53] font-mono tnum">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#1f7a53]" />
-              {connectedMcpCount + activeSchedulesCount}
-            </span>
+            <span className="w-1.5 h-1.5 rounded-full bg-[#ff9955] shrink-0" />
           )}
         </button>
       </div>

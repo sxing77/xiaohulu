@@ -7,7 +7,7 @@
  * - Never throws or crashes Xiaohulu if `lbm` is absent or slow.
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,6 +47,7 @@ async function runLbm(args: string[], timeoutMs = 8000): Promise<{ ok: boolean; 
     const { stdout, stderr } = await execFileAsync(resolveLbmBin(), args, {
       timeout: timeoutMs,
       windowsHide: true,
+      shell: false,
       maxBuffer: 2 * 1024 * 1024,
     });
     return { ok: true, stdout: stdout ?? '', stderr: stderr ?? '' };
@@ -58,6 +59,94 @@ async function runLbm(args: string[], timeoutMs = 8000): Promise<{ ok: boolean; 
       stderr: e.stderr ?? e.message ?? 'lbm unavailable',
     };
   }
+}
+
+/**
+ * Direct binary spawn with stdin pipe (shell: false, no temp files, no cmd/powershell wrapper).
+ * Safe on corporate EDR workstations and handles arbitrarily large tool outputs.
+ */
+function runLbmWithStdin(
+  args: string[],
+  stdinText: string,
+  timeoutMs = 8000,
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean, stdout: string, stderr: string) => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok, stdout, stderr });
+    };
+
+    let child;
+    try {
+      child = spawn(resolveLbmBin(), args, {
+        shell: false,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      finish(false, '', (err as Error).message || 'lbm spawn failed');
+      return;
+    }
+
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        /* ignore */
+      }
+      finish(false, Buffer.concat(outChunks).toString('utf8'), 'lbm stdin timeout');
+    }, timeoutMs);
+
+    child.stdout.on('data', (c: Buffer) => outChunks.push(c));
+    child.stderr.on('data', (c: Buffer) => errChunks.push(c));
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      finish(false, Buffer.concat(outChunks).toString('utf8'), err.message);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      finish(
+        code === 0,
+        Buffer.concat(outChunks).toString('utf8'),
+        Buffer.concat(errChunks).toString('utf8'),
+      );
+    });
+
+    try {
+      child.stdin.end(stdinText, 'utf8');
+    } catch (err) {
+      clearTimeout(timer);
+      finish(false, '', (err as Error).message);
+    }
+  });
+}
+
+function extractRefId(stdout: string): string | null {
+  const trimmed = stdout.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      ref_id?: string;
+      refId?: string;
+      id?: string;
+      records?: Array<{ ref_id?: string }>;
+    };
+    if (typeof parsed?.ref_id === 'string' && parsed.ref_id) return parsed.ref_id;
+    if (typeof parsed?.refId === 'string' && parsed.refId) return parsed.refId;
+    if (typeof parsed?.id === 'string' && parsed.id) return parsed.id;
+    const first = parsed?.records?.[0]?.ref_id;
+    if (typeof first === 'string' && first) return first;
+  } catch {
+    /* non-JSON stdout */
+  }
+  const m = trimmed.match(/ref_id[=:\s"]+([a-zA-Z0-9_-]+)/);
+  if (m?.[1]) return m[1];
+  const m2 = trimmed.match(/\b((?:st|c|n|d|k)_[a-zA-Z0-9_-]{6,})\b/);
+  return m2?.[1] ?? null;
 }
 
 export async function lbmStatus(): Promise<LbmStatus> {
@@ -75,14 +164,53 @@ export async function lbmStatus(): Promise<LbmStatus> {
   };
 }
 
-export async function lbmSearch(query: string, limit = 10): Promise<LbmSearchHit[]> {
-  const q = query.trim();
-  if (!q) return [];
-  const res = await runLbm(['search', q, '--limit', String(limit)], 8000);
-  if (!res.ok) return [];
+function sanitizeFtsQuery(raw: string): string {
+  return raw
+    .replace(/["'()*:^~\[\]{}\\/|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
+function buildFallbackOrQuery(raw: string): string | null {
+  const stop = new Set([
+    '我', '你', '他', '她', '它', '的', '了', '吗', '呢', '吧', '啊', '呀', '在', '是', '有',
+    '帮我', '请问', '查一下', '查查', '找一下', '找找', '看看', '之前', '以前', '记过', '记录',
+    '关于', '东西', '事情', '内容', '什么', '怎么', '如何', '有没有', '一下', '里面', '最近',
+  ]);
+  const cleaned = sanitizeFtsQuery(raw);
+  if (!cleaned || /\bOR\b/i.test(cleaned)) return null;
+
+  const tokens: string[] = [];
+  // English / alphanumeric terms
+  for (const m of cleaned.matchAll(/[A-Za-z0-9_-]{2,}/g)) {
+    const t = m[0];
+    if (!stop.has(t.toLowerCase())) tokens.push(t);
+  }
+  // Split Chinese runs by common particles/spaces and extract meaningful 2-4 char chunks
+  const zhChunks = cleaned
+    .replace(/[A-Za-z0-9_-]+/g, ' ')
+    .split(/[\s，。！？、；：,.!?的了是在有和与及或里中给把被让帮我请问查一下之前记过关于]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2 && !stop.has(s));
+
+  for (const chunk of zhChunks) {
+    if (chunk.length <= 4) {
+      tokens.push(chunk);
+    } else {
+      // Slice long Chinese phrases into 2-char anchors so FTS5 matches reliably
+      tokens.push(chunk.slice(0, 2), chunk.slice(2, 4));
+      if (chunk.length >= 6) tokens.push(chunk.slice(-2));
+    }
+  }
+
+  const unique = [...new Set(tokens)].slice(0, 6);
+  if (unique.length < 2) return unique[0] ?? null;
+  return unique.join(' OR ');
+}
+
+function parseLbmSearchStdout(stdout: string): LbmSearchHit[] {
   const hits: LbmSearchHit[] = [];
-  for (const line of res.stdout.split(/\r?\n/)) {
+  for (const line of stdout.split(/\r?\n/)) {
     const m = line.match(/^\s*-\s+\[([^\]]+)\]\s+\(([^)]+)\)\s+(.*)$/);
     if (!m) continue;
     const refId = m[1]!.trim();
@@ -98,16 +226,95 @@ export async function lbmSearch(query: string, limit = 10): Promise<LbmSearchHit
   return hits;
 }
 
+export async function lbmSearch(query: string, limit = 10): Promise<LbmSearchHit[]> {
+  const safeQ = sanitizeFtsQuery(query);
+  if (!safeQ) return [];
+  const res = await runLbm(['search', safeQ, '--limit', String(limit)], 8000);
+  if (res.ok) {
+    const hits = parseLbmSearchStdout(res.stdout);
+    if (hits.length > 0) return hits;
+  }
+
+  // Fallback for natural-language Chinese sentences (e.g. "我之前记过的微信同步桥方案")
+  const fallbackQ = buildFallbackOrQuery(safeQ);
+  if (!fallbackQ || fallbackQ === safeQ) return [];
+  const res2 = await runLbm(['search', fallbackQ, '--limit', String(limit)], 8000);
+  if (!res2.ok) return [];
+  return parseLbmSearchStdout(res2.stdout);
+}
+
+/** Expand a specific LBM ref_id verbatim (`lbm recall <refId> --around <N>`). */
+export async function lbmRecall(refId: string, around = 2): Promise<{ ok: boolean; text: string }> {
+  const id = refId.trim();
+  if (!id) return { ok: false, text: '' };
+  const res = await runLbm(['recall', id, '--around', String(Math.max(0, Math.min(5, around)))], 8000);
+  if (!res.ok) {
+    const g = await runLbm(['recall', id, '--scope', 'global', '--around', String(Math.max(0, Math.min(5, around)))], 8000);
+    return { ok: g.ok, text: (g.stdout || g.stderr).trim() };
+  }
+  return { ok: true, text: res.stdout.trim() };
+}
+
 /**
  * Ingest a note or Q&A snippet into LBM, letting LBM's native vault/drawer rules decide placement.
+ * Uses stdin JSONL when text is large so we never hit Windows argv limits or invoke a shell.
  */
-export async function lbmIngestNote(text: string, ns?: 'notes' | 'chat' | 'stash' | 'kb'): Promise<{ ok: boolean; output: string }> {
+export async function lbmIngestNote(
+  text: string,
+  ns?: 'notes' | 'chat' | 'stash' | 'kb',
+  opts?: { session?: string; summary?: string; tag?: string },
+): Promise<{ ok: boolean; refId: string | null; output: string }> {
   const trimmed = text.trim();
-  if (!trimmed) return { ok: false, output: 'empty' };
-  const args = ['ingest', '--note', trimmed];
+  if (!trimmed) return { ok: false, refId: null, output: 'empty' };
+
+  if (trimmed.length > 3500) {
+    const rec: Record<string, unknown> = {
+      content: trimmed,
+      type: ns === 'chat' ? 'chat' : 'note',
+      session: opts?.session ?? 'xiaohulu',
+      summary: opts?.summary ?? trimmed.slice(0, 120).replace(/\s+/g, ' '),
+      ts: Math.floor(Date.now() / 1000),
+    };
+    const args = ['ingest', '--jsonl', '-', '--redact', '--json'];
+    if (ns) args.push('--ns', ns);
+    if (opts?.tag) args.push('--tag', opts.tag);
+    const res = await runLbmWithStdin(args, JSON.stringify(rec) + '\n', 8000);
+    return { ok: res.ok, refId: extractRefId(res.stdout), output: (res.stdout || res.stderr).trim() };
+  }
+
+  const args = ['ingest', '--note', trimmed, '--redact', '--json'];
   if (ns) args.push('--ns', ns);
+  if (opts?.session) args.push('--session', opts.session);
+  if (opts?.summary) args.push('--summary', opts.summary.slice(0, 140));
+  if (opts?.tag) args.push('--tag', opts.tag);
   const res = await runLbm(args, 8000);
-  return { ok: res.ok, output: (res.stdout || res.stderr).trim() };
+  return { ok: res.ok, refId: extractRefId(res.stdout), output: (res.stdout || res.stderr).trim() };
+}
+
+/**
+ * Offload a large tool payload losslessly via `lbm stash` (stdin pipe, auto-redacted, zero shell).
+ * Returns the compact ref_id so the model can call `lbm recall <ref_id>` on demand.
+ */
+export async function lbmStashPayload(
+  payload: string,
+  opts?: { tag?: string; summary?: string; session?: string },
+): Promise<{ ok: boolean; refId: string | null; output: string }> {
+  const text = payload.trim();
+  if (!text) return { ok: false, refId: null, output: 'empty' };
+  const args = [
+    'stash',
+    '-json',
+    '-redact',
+    '-session',
+    opts?.session ?? 'xiaohulu-tool',
+    '-tag',
+    opts?.tag ?? 'tool-output',
+  ];
+  if (opts?.summary) {
+    args.push('-summary', opts.summary.slice(0, 140));
+  }
+  const res = await runLbmWithStdin(args, text, 8000);
+  return { ok: res.ok, refId: extractRefId(res.stdout), output: (res.stdout || res.stderr).trim() };
 }
 
 export interface LbmTreeNode {

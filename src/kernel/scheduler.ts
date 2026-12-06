@@ -31,6 +31,30 @@ function localDateKey(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+/** Validate a Chinese schedule rule (e.g. "每天 08:30", "工作日 15:00", "周末 10:00", "每小时"). */
+export function validateScheduleRule(rule: string): { ok: boolean; error?: string } {
+  const trimmed = (rule ?? '').trim();
+  if (!trimmed) {
+    return { ok: false, error: '请填写时间规则（如：每天 08:30、工作日 15:00、周末 10:00、每小时）' };
+  }
+  if (/^每小时$/.test(trimmed)) {
+    return { ok: true };
+  }
+  const m = trimmed.match(/^(?:(每天|工作日|周末)\s*)?(\d{1,2})\s*[:：]\s*(\d{1,2})$/);
+  if (!m) {
+    return {
+      ok: false,
+      error: `不支持的时间规则「${trimmed}」，请使用「每天 08:30」「工作日 15:00」「周末 10:00」或「每小时」`,
+    };
+  }
+  const h = Number(m[2]);
+  const min = Number(m[3]);
+  if (!Number.isInteger(h) || h < 0 || h > 23 || !Number.isInteger(min) || min < 0 || min > 59) {
+    return { ok: false, error: `时间超出范围「${trimmed}」（小时需在 0–23，分钟需在 0–59）` };
+  }
+  return { ok: true };
+}
+
 /** Check if a Chinese schedule string matches the current minute. */
 function shouldFireSchedule(rule: string, now: Date, lastSlotKey?: string): string | null {
   const trimmed = rule.trim();
@@ -40,19 +64,20 @@ function shouldFireSchedule(rule: string, now: Date, lastSlotKey?: string): stri
   const mm = now.getMinutes();
   const dateKey = localDateKey(now);
 
-  if (/每小时/.test(trimmed)) {
+  if (/^每小时$/.test(trimmed)) {
     const slot = `${dateKey}-${hh}`;
     return mm === 0 && lastSlotKey !== slot ? slot : null;
   }
 
-  const timeMatch = trimmed.match(/(\d{1,2})\s*[:：]\s*(\d{1,2})/);
+  const timeMatch = trimmed.match(/^(?:(每天|工作日|周末)\s*)?(\d{1,2})\s*[:：]\s*(\d{1,2})$/);
   if (!timeMatch) return null;
-  const targetH = Number(timeMatch[1]);
-  const targetM = Number(timeMatch[2]);
+  const targetH = Number(timeMatch[2]);
+  const targetM = Number(timeMatch[3]);
+  if (targetH < 0 || targetH > 23 || targetM < 0 || targetM > 59) return null;
   if (hh !== targetH || mm !== targetM) return null;
 
-  if (/工作日/.test(trimmed) && !isWorkday) return null;
-  if (/周末/.test(trimmed) && isWorkday) return null;
+  if (timeMatch[1] === '工作日' && !isWorkday) return null;
+  if (timeMatch[1] === '周末' && isWorkday) return null;
 
   const slot = `${dateKey}-${targetH}:${targetM}`;
   return lastSlotKey !== slot ? slot : null;

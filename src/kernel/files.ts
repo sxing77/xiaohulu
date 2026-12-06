@@ -399,6 +399,16 @@ export async function analyzeDirectory(
 ): Promise<OrganizePlan> {
   const baseDir = path.resolve(dirPath);
 
+  let stat;
+  try {
+    stat = await fs.stat(baseDir);
+  } catch {
+    throw new Error(`目录不存在或无法访问：${baseDir}`);
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`目标路径不是文件夹：${baseDir}`);
+  }
+
   // Protect LBM Managed Vault directories from ever having lbm.yaml / hot / packs / ledger moved!
   if (existsSync(path.join(baseDir, 'lbm.yaml'))) {
     return {

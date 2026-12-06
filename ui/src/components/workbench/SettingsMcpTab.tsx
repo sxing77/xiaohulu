@@ -222,8 +222,8 @@ export function SettingsMcpTab({
       {/* ── Section 1: Mounted MCP Servers ──────────────────────────────── */}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 text-[13px] font-semibold text-[#161922]">
-            <Plug className="w-4 h-4 text-[#d95d39]" />
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-[#302c25]">
+            <Plug className="w-4 h-4 text-[#ff9955]" />
             <span>已挂载的 MCP 能力</span>
           </div>
 
@@ -240,16 +240,16 @@ export function SettingsMcpTab({
                 })
               }
               title="需本机已装 uvx，挂载后支持全网热榜趋势/跨平台舆情"
-              className="inline-flex items-center gap-1 text-[11.5px] px-2.5 py-1 rounded-[7px] bg-[#f7f8fa] hover:bg-[#eff1f5] border border-[#e2e5ec] hover:border-[#cfd4df] text-[#161922] font-medium transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 text-[11.5px] px-2.5 py-1 rounded-[7px] bg-[#fffaf6] hover:bg-[#f6f1e7] border border-[#eee8dc] hover:border-[#e5dfd5] text-[#302c25] font-medium transition-colors cursor-pointer disabled:opacity-50"
             >
-              <Plus className="w-3 h-3 text-[#d95d39]" />
+              <Plus className="w-3 h-3 text-[#ff9955]" />
               <span>一键挂载 TrendRadar</span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowAddMcp((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11.5px] px-2.5 py-1 rounded-[7px] bg-white hover:bg-[#f7f8fa] border border-dashed border-[#cfd4df] text-[#545b6b] hover:text-[#161922] font-medium transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 text-[11.5px] px-2.5 py-1 rounded-[7px] bg-white hover:bg-[#fffaf6] border border-dashed border-[#e5dfd5] text-[#6f685c] hover:text-[#302c25] font-medium transition-colors cursor-pointer"
             >
               <Plus className="w-3 h-3" />
               <span>自定义 MCP</span>
@@ -259,7 +259,7 @@ export function SettingsMcpTab({
               type="button"
               disabled={refreshingMcp}
               onClick={() => void handleRefreshMcp()}
-              className="inline-flex items-center gap-1 text-[11.5px] px-2 py-1 rounded-[7px] text-[#545b6b] hover:text-[#161922] hover:bg-[#eff1f5] transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 text-[11.5px] px-2 py-1 rounded-[7px] text-[#6f685c] hover:text-[#302c25] hover:bg-[#f6f1e7] transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3 h-3 ${refreshingMcp ? 'animate-spin' : ''}`} />
               <span>刷新</span>
@@ -271,7 +271,7 @@ export function SettingsMcpTab({
           <div
             className={`px-3 py-2 rounded-[8px] border text-[11.5px] font-medium ${
               mcpMsg.ok
-                ? 'bg-[#1f7a53]/10 border-[#1f7a53]/25 text-[#1f7a53]'
+                ? 'bg-[#d97630]/10 border-[#d97630]/25 text-[#d97630]'
                 : 'bg-[#b4690e]/10 border-[#b4690e]/25 text-[#b4690e]'
             }`}
           >
@@ -280,36 +280,36 @@ export function SettingsMcpTab({
         )}
 
         {showAddMcp && (
-          <div className="rounded-[10px] border border-[#e2e5ec] bg-[#f7f8fa] p-3.5 space-y-2.5 text-[12px]">
-            <div className="font-semibold text-[#161922]">添加自定义 Stdio MCP Server</div>
+          <div className="rounded-[10px] border border-[#eee8dc] bg-[#fffaf6] p-3.5 space-y-2.5 text-[12px]">
+            <div className="font-semibold text-[#302c25]">添加自定义 Stdio MCP Server</div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <input
                 type="text"
                 value={newMcpName}
                 onChange={(e) => setNewMcpName(e.target.value)}
                 placeholder="名称（如：日历 MCP）"
-                className="rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+                className="rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
               />
               <input
                 type="text"
                 value={newMcpCmd}
                 onChange={(e) => setNewMcpCmd(e.target.value)}
                 placeholder="命令（node / npx / uvx）"
-                className="rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+                className="rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
               />
               <input
                 type="text"
                 value={newMcpArgs}
                 onChange={(e) => setNewMcpArgs(e.target.value)}
                 placeholder="参数（空格分隔）"
-                className="rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+                className="rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
               />
             </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowAddMcp(false)}
-                className="px-3 py-1 rounded-[7px] text-[#545b6b] hover:bg-[#eff1f5] cursor-pointer"
+                className="px-3 py-1 rounded-[7px] text-[#6f685c] hover:bg-[#f6f1e7] cursor-pointer"
               >
                 取消
               </button>
@@ -317,7 +317,7 @@ export function SettingsMcpTab({
                 type="button"
                 disabled={savingMcp || !newMcpName.trim()}
                 onClick={() => void addMcpServer()}
-                className="px-3.5 py-1 rounded-[7px] bg-[#181c26] hover:bg-[#252b38] text-white font-semibold cursor-pointer disabled:opacity-50"
+                className="px-3.5 py-1 rounded-[7px] bg-[#302c25] hover:bg-[#252b38] text-white font-semibold cursor-pointer disabled:opacity-50"
               >
                 保存并挂载
               </button>
@@ -327,28 +327,28 @@ export function SettingsMcpTab({
 
         <div className="space-y-2">
           {mcpServers.length === 0 ? (
-            <div className="rounded-[10px] border border-dashed border-[#cfd4df] bg-[#f7f8fa] p-4 text-[12px] text-[#545b6b] text-center">
+            <div className="rounded-[10px] border border-dashed border-[#e5dfd5] bg-[#fffaf6] p-4 text-[12px] text-[#6f685c] text-center">
               暂无已挂载的 MCP Server，可点击上方「一键挂载 TrendRadar」或添加自定义服务。
             </div>
           ) : (
             mcpServers.map((m) => (
               <div
                 key={m.id}
-                className="rounded-[10px] border border-[#e2e5ec] bg-[#f7f8fa] p-3.5 space-y-2"
+                className="rounded-[10px] border border-[#eee8dc] bg-[#fffaf6] p-3.5 space-y-2"
               >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                    <span className="text-[13px] font-semibold text-[#161922]">{m.name}</span>
+                    <span className="text-[13px] font-semibold text-[#302c25]">{m.name}</span>
                     <span
                       className={`inline-flex items-center gap-1.5 text-[10.5px] px-2 py-0.5 rounded-full font-medium ${
                         m.connected
-                          ? 'bg-[#1f7a53]/10 text-[#1f7a53] border border-[#1f7a53]/25'
+                          ? 'bg-[#d97630]/10 text-[#d97630] border border-[#d97630]/25'
                           : 'bg-[#b4690e]/10 text-[#b4690e] border border-[#b4690e]/25'
                       }`}
                     >
                       <span
                         className={`w-1.5 h-1.5 rounded-full ${
-                          m.connected ? 'bg-[#1f7a53]' : 'bg-[#b4690e]'
+                          m.connected ? 'bg-[#d97630]' : 'bg-[#b4690e]'
                         }`}
                       />
                       {m.connected
@@ -356,10 +356,10 @@ export function SettingsMcpTab({
                         : `离线${m.error ? ` · ${m.error}` : ''}`}
                     </span>
                   </div>
-                  <span className="text-[10.5px] font-mono text-[#838b9c]">{m.id}</span>
+                  <span className="text-[10.5px] font-mono text-[#969081]">{m.id}</span>
                 </div>
 
-                <div className="text-[11px] font-mono text-[#545b6b] truncate">
+                <div className="text-[11px] font-mono text-[#6f685c] truncate">
                   {m.command} {m.args.join(' ')}
                 </div>
 
@@ -368,7 +368,7 @@ export function SettingsMcpTab({
                     {m.tools.map((t) => (
                       <span
                         key={t.name}
-                        className="text-[10.5px] font-mono px-2 py-0.5 rounded-[5px] bg-white border border-[#e2e5ec] text-[#161922]"
+                        className="text-[10.5px] font-mono px-2 py-0.5 rounded-[5px] bg-white border border-[#eee8dc] text-[#302c25]"
                         title={t.description}
                       >
                         {t.name}
@@ -384,17 +384,17 @@ export function SettingsMcpTab({
 
       {/* ── Section 2: dsh-search Fallback Order & API Keys ─────────────── */}
       {dshConfig && (
-        <section className="rounded-[10px] border border-[#e2e5ec] bg-[#f7f8fa] p-3.5 space-y-3">
+        <section className="rounded-[10px] border border-[#eee8dc] bg-[#fffaf6] p-3.5 space-y-3">
           <div className="flex items-start justify-between gap-2 flex-wrap">
             <div className="flex items-start gap-2 min-w-0">
-              <KeyRound className="w-4 h-4 text-[#d95d39] shrink-0 mt-0.5" />
+              <KeyRound className="w-4 h-4 text-[#ff9955] shrink-0 mt-0.5" />
               <div className="min-w-0">
-                <div className="text-[13px] font-semibold text-[#161922]">
+                <div className="text-[13px] font-semibold text-[#302c25]">
                   dsh-search 搜索引擎顺序与 API Key（选填增强）
                 </div>
-                <p className="text-[11px] text-[#545b6b] mt-0.5">
+                <p className="text-[11px] text-[#6f685c] mt-0.5">
                   Exa 免 Key 默认可用，填入 Tavily / AnySearch / Apify Key 可解锁更高配额与中文兜底 · 存至{' '}
-                  <span className="font-mono text-[#161922]">~/.dsh-search/config.json</span>
+                  <span className="font-mono text-[#302c25]">~/.dsh-search/config.json</span>
                 </p>
               </div>
             </div>
@@ -403,7 +403,7 @@ export function SettingsMcpTab({
               type="button"
               disabled={savingDsh}
               onClick={() => void saveDshSearch()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#181c26] hover:bg-[#252b38] text-white text-[11.5px] font-semibold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#302c25] hover:bg-[#252b38] text-white text-[11.5px] font-semibold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
             >
               {savingDsh ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -418,7 +418,7 @@ export function SettingsMcpTab({
             <div
               className={`px-3 py-1.5 rounded-[8px] border text-[11.5px] font-medium ${
                 dshMsg.ok
-                  ? 'bg-[#1f7a53]/10 border-[#1f7a53]/25 text-[#1f7a53]'
+                  ? 'bg-[#d97630]/10 border-[#d97630]/25 text-[#d97630]'
                   : 'bg-[#b4690e]/10 border-[#b4690e]/25 text-[#b4690e]'
               }`}
             >
@@ -428,19 +428,19 @@ export function SettingsMcpTab({
 
           {/* Fallback Order */}
           <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-            <span className="text-[#545b6b] font-medium">引擎回退顺序：</span>
+            <span className="text-[#6f685c] font-medium">引擎回退顺序：</span>
             {dshOrder.map((eng, idx) => (
               <div
                 key={eng}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] bg-white border border-[#e2e5ec] font-mono text-[#161922]"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] bg-white border border-[#eee8dc] font-mono text-[#302c25]"
               >
-                <span className="text-[10px] text-[#d95d39] font-bold tnum">{idx + 1}</span>
+                <span className="text-[10px] text-[#ff9955] font-bold tnum">{idx + 1}</span>
                 <span>{eng}</span>
                 {idx > 0 && (
                   <button
                     type="button"
                     onClick={() => moveDshEngine(idx, -1)}
-                    className="p-0.5 hover:bg-[#eff1f5] rounded text-[#545b6b] hover:text-[#161922] cursor-pointer"
+                    className="p-0.5 hover:bg-[#f6f1e7] rounded text-[#6f685c] hover:text-[#302c25] cursor-pointer"
                     title="前移优先级"
                   >
                     <ArrowLeft className="w-3 h-3" />
@@ -450,7 +450,7 @@ export function SettingsMcpTab({
                   <button
                     type="button"
                     onClick={() => moveDshEngine(idx, 1)}
-                    className="p-0.5 hover:bg-[#eff1f5] rounded text-[#545b6b] hover:text-[#161922] cursor-pointer"
+                    className="p-0.5 hover:bg-[#f6f1e7] rounded text-[#6f685c] hover:text-[#302c25] cursor-pointer"
                     title="后移优先级"
                   >
                     <ArrowRight className="w-3 h-3" />
@@ -465,28 +465,28 @@ export function SettingsMcpTab({
             {dshConfig.keys.map((item) => (
               <div
                 key={item.key}
-                className="rounded-[8px] border border-[#e2e5ec] bg-white p-2.5 space-y-1.5 min-w-0"
+                className="rounded-[8px] border border-[#eee8dc] bg-white p-2.5 space-y-1.5 min-w-0"
               >
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="font-semibold text-[#161922] text-[11.5px] truncate">
+                  <span className="font-semibold text-[#302c25] text-[11.5px] truncate">
                     {item.label}
                   </span>
                   {item.hasKey ? (
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-[5px] bg-[#1f7a53]/10 text-[#1f7a53]">
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-[5px] bg-[#d97630]/10 text-[#d97630]">
                         已存 {item.masked}
                       </span>
                       <button
                         type="button"
                         onClick={() => void saveDshSearch(item.key)}
-                        className="text-[10px] text-[#838b9c] hover:text-[#b84523] cursor-pointer"
+                        className="text-[10px] text-[#969081] hover:text-[#d97630] cursor-pointer"
                         title="清除该 Key"
                       >
                         清除
                       </button>
                     </div>
                   ) : (
-                    <span className="text-[10px] text-[#838b9c] shrink-0">
+                    <span className="text-[10px] text-[#969081] shrink-0">
                       {item.keyless ? '免 Key 运行中' : '未填 · 可选'}
                     </span>
                   )}
@@ -501,9 +501,9 @@ export function SettingsMcpTab({
                   placeholder={
                     item.hasKey ? '留空保持原 Key，输入新值即覆盖' : `填写 ${item.key}…`
                   }
-                  className="w-full rounded-[6px] border border-[#e2e5ec] bg-[#f7f8fa] px-2.5 py-1.5 font-mono text-[11px] text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39] focus:bg-white"
+                  className="w-full rounded-[6px] border border-[#eee8dc] bg-[#fffaf6] px-2.5 py-1.5 font-mono text-[11px] text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955] focus:bg-white"
                 />
-                <div className="text-[10.5px] text-[#545b6b]">{item.note}</div>
+                <div className="text-[10.5px] text-[#6f685c]">{item.note}</div>
               </div>
             ))}
           </div>
@@ -511,15 +511,15 @@ export function SettingsMcpTab({
       )}
 
       {/* ── Section 3: Optional Enhanced Sources (Extras) ───────────────── */}
-      <section className="rounded-[10px] border border-[#e2e5ec] bg-[#f7f8fa] p-3.5 space-y-3">
+      <section className="rounded-[10px] border border-[#eee8dc] bg-[#fffaf6] p-3.5 space-y-3">
         <div className="flex items-start justify-between gap-2 flex-wrap">
           <div className="flex items-start gap-2 min-w-0">
-            <CloudSun className="w-4 h-4 text-[#d95d39] shrink-0 mt-0.5" />
+            <CloudSun className="w-4 h-4 text-[#ff9955] shrink-0 mt-0.5" />
             <div className="min-w-0">
-              <div className="text-[13px] font-semibold text-[#161922]">
+              <div className="text-[13px] font-semibold text-[#302c25]">
                 天气、新闻与高德地图增强源（完全可选 · 个人免费）
               </div>
-              <p className="text-[11px] text-[#545b6b] mt-0.5">
+              <p className="text-[11px] text-[#6f685c] mt-0.5">
                 选填和风天气解锁气象预警；选填 NewsNow 解锁实时财经热榜；选填高德免费 Web Key 解锁路线耗时与地点坐标
               </p>
             </div>
@@ -529,7 +529,7 @@ export function SettingsMcpTab({
             type="button"
             disabled={savingExtras}
             onClick={() => void saveExtrasConfig()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#d95d39] hover:bg-[#c54f2d] text-white text-[11.5px] font-semibold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#ff9955] hover:bg-[#c54f2d] text-white text-[11.5px] font-semibold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
           >
             {savingExtras ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -544,7 +544,7 @@ export function SettingsMcpTab({
           <div
             className={`px-3 py-1.5 rounded-[8px] border text-[11.5px] font-medium ${
               extrasMsg.ok
-                ? 'bg-[#1f7a53]/10 border-[#1f7a53]/25 text-[#1f7a53]'
+                ? 'bg-[#d97630]/10 border-[#d97630]/25 text-[#d97630]'
                 : 'bg-[#b4690e]/10 border-[#b4690e]/25 text-[#b4690e]'
             }`}
           >
@@ -555,14 +555,14 @@ export function SettingsMcpTab({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12px]">
           <div className="min-w-0">
             <div className="flex items-center justify-between gap-1 mb-1">
-              <label className="text-[10.5px] text-[#545b6b] truncate">
+              <label className="text-[10.5px] text-[#6f685c] truncate">
                 高德地图 Web 服务 API Key（个人实名免费）
               </label>
               {extras?.amapHasKey && (
                 <button
                   type="button"
                   onClick={() => void saveExtrasConfig('amap')}
-                  className="text-[10px] text-[#838b9c] hover:text-[#b84523] cursor-pointer shrink-0"
+                  className="text-[10px] text-[#969081] hover:text-[#d97630] cursor-pointer shrink-0"
                 >
                   清除
                 </button>
@@ -577,12 +577,12 @@ export function SettingsMcpTab({
                   ? `已存 ${extras.amapKeyMasked}（留空保持）`
                   : '去 lbs.amap.com 申请 Web 服务 Key'
               }
-              className="w-full rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+              className="w-full rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
             />
           </div>
 
           <div className="min-w-0">
-            <label className="text-[10.5px] text-[#545b6b] block mb-1">
+            <label className="text-[10.5px] text-[#6f685c] block mb-1">
               NewsNow 实例地址（选填）
             </label>
             <input
@@ -590,20 +590,20 @@ export function SettingsMcpTab({
               value={newsnowDraft}
               onChange={(e) => setNewsnowDraft(e.target.value)}
               placeholder="如 https://newsnow.example.com"
-              className="w-full rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+              className="w-full rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
             />
           </div>
 
           <div className="min-w-0">
             <div className="flex items-center justify-between gap-1 mb-1">
-              <label className="text-[10.5px] text-[#545b6b] truncate">
+              <label className="text-[10.5px] text-[#6f685c] truncate">
                 和风天气 QWeather API Key
               </label>
               {extras?.qweatherHasKey && (
                 <button
                   type="button"
                   onClick={() => void saveExtrasConfig('qw')}
-                  className="text-[10px] text-[#838b9c] hover:text-[#b84523] cursor-pointer shrink-0"
+                  className="text-[10px] text-[#969081] hover:text-[#d97630] cursor-pointer shrink-0"
                 >
                   清除
                 </button>
@@ -618,18 +618,18 @@ export function SettingsMcpTab({
                   ? `已存 ${extras.qweatherKeyMasked}（留空保持）`
                   : '选填（个人开发者免费）'
               }
-              className="w-full rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+              className="w-full rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
             />
           </div>
 
           <div className="min-w-0">
-            <label className="text-[10.5px] text-[#545b6b] block mb-1">和风天气 API Host</label>
+            <label className="text-[10.5px] text-[#6f685c] block mb-1">和风天气 API Host</label>
             <input
               type="text"
               value={qwHostDraft}
               onChange={(e) => setQwHostDraft(e.target.value)}
               placeholder="devapi.qweather.com 或专属域名"
-              className="w-full rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+              className="w-full rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
             />
           </div>
         </div>

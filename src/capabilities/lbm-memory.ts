@@ -5,7 +5,7 @@
 
 import type { Capability, CapabilityInvocation, CapabilityResult, Evidence } from '../kernel/contract.js';
 import { CapabilityPermission } from '../kernel/contract.js';
-import { lbmSearch } from '../kernel/lbm.js';
+import { lbmRecall, lbmSearch } from '../kernel/lbm.js';
 
 export const lbmSearchCapability: Capability = {
   id: 'lbm-search',
@@ -37,9 +37,32 @@ export const lbmSearchCapability: Capability = {
       required: false,
       default: '10',
     },
+    {
+      name: 'refId',
+      description: '可选：若已知具体 LBM ref_id（如 c_20261206_xxx），传入可直接原文展开该条完整记忆',
+      required: false,
+    },
   ],
 
   async run(inv: CapabilityInvocation): Promise<CapabilityResult> {
+    const refId = typeof inv.params.refId === 'string' ? inv.params.refId.trim() : '';
+    if (refId) {
+      const rec = await lbmRecall(refId, 2);
+      if (!rec.ok || !rec.text) {
+        return {
+          answer: `未能在 LBM 中展开记忆块 ${refId}。`,
+          evidence: [{ grade: 'none', label: `LBM recall ${refId} 未命中` }],
+          confidence: 0.3,
+        };
+      }
+      return {
+        answer: `已展开 LBM 记忆块 [${refId}] 原文：\n\n${rec.text.slice(0, 3200)}`,
+        data: { kind: 'lbm-recall', refId },
+        evidence: [{ grade: 'direct', label: `LBM 原文 · ${refId}` }],
+        confidence: 0.95,
+      };
+    }
+
     const query = (typeof inv.params.query === 'string' && inv.params.query.trim())
       ? inv.params.query.trim()
       : inv.utterance.trim();
@@ -54,9 +77,20 @@ export const lbmSearchCapability: Capability = {
       };
     }
 
-    const lines = hits.map(
-      (h, i) => `${i + 1}. [${h.refId}] (${h.drawer}${h.source ? ` · ${h.source}` : ''}) ${h.snippet}`,
+    // Auto-expand top 2 hits verbatim so follow-up questions get complete context instead of 180-char stubs
+    const expanded = await Promise.all(
+      hits.slice(0, 2).map(async (h) => {
+        const rec = await lbmRecall(h.refId, 1);
+        return { refId: h.refId, text: rec.ok ? rec.text.slice(0, 900) : '' };
+      }),
     );
+    const expandedMap = new Map(expanded.filter((e) => e.text).map((e) => [e.refId, e.text]));
+
+    const lines = hits.map((h, i) => {
+      const head = `${i + 1}. [${h.refId}] (${h.drawer}${h.source ? ` · ${h.source}` : ''}) ${h.snippet}`;
+      const full = expandedMap.get(h.refId);
+      return full ? `${head}\n   【原文展开】${full.replace(/\r?\n/g, ' ')}` : head;
+    });
     const evidence: Evidence[] = [
       {
         grade: 'aggregate',

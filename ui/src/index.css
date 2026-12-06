@@ -1,35 +1,48 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", system-ui, -apple-system, sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", "Cascadia Mono", "SF Mono", Consolas, monospace;
 }
 
 :root {
-  --win-bg: #f2f3f6;
-  --surface: #ffffff;
-  --surface-2: #f7f8fa;
-  --surface-hover: #eff1f5;
-  --border: #e2e5ec;
-  --border-strong: #cfd4df;
-  --text: #161922;
-  --text-2: #545b6b;
-  --text-3: #838b9c;
-  --accent: #d95d39;
-  --accent-soft: rgba(217, 93, 57, 0.10);
-  --accent-text: #b84523;
-  --pill-active-bg: #181c26;
-  --pill-active-fg: #ffffff;
-  --ok: #1f7a53;
-  --ok-soft: rgba(31, 122, 83, 0.11);
-  --warn: #b4690e;
-  --warn-soft: rgba(180, 105, 14, 0.11);
-  --shadow-card: 0 1px 3px rgba(16, 20, 30, 0.05), 0 1px 0 rgba(16, 20, 30, 0.03);
-  --shadow-float: 0 8px 24px rgba(16, 20, 30, 0.09), 0 1px 2px rgba(16, 20, 30, 0.05);
+  /* Juice-1 Direction 1 — 「晨光暖伴」 Warm Apricot Cream & Espresso Design System */
+  --bg-cream: #fffae9;
+  --panel-desk: #fffaf2;
+  --surface-white: #ffffff;
+  --surface-bubble: #fffaf6;
+  --surface-stage-top: #fff9e8;
+  --surface-stage-bottom: #fff8f1;
+
+  --ink-primary: #302c25;
+  --ink-dark: #333333;
+  --ink-sub: #8c8578;
+  --ink-muted: #969081;
+  --ink-light: #999999;
+  --ink-sec: #6f685c;
+
+  --accent-orange: #ff9955;
+  --accent-orange-deep: #eb7f33;
+  --accent-tab: #d97630;
+  --accent-summary: #c97f42;
+
+  --border-desk: #e8e3d8;
+  --border-card: #e5dfd5;
+  --border-soft: #eee8dc;
+  --ctrl-track: #f1ecdf;
+  --ctrl-disc: #f6f1e7;
+
+  --shadow-card: 0 8px 24px rgba(48, 44, 37, 0.04);
+  --shadow-float: 0 12px 28px rgba(48, 44, 37, 0.06);
 }
 
 * {
   box-sizing: border-box;
+}
+
+::selection {
+  background: #ffe6cc;
+  color: #302c25;
 }
 
 html,
@@ -41,7 +54,7 @@ body,
   padding: 0;
   background: transparent;
   font-family: var(--font-sans);
-  color: var(--text);
+  color: var(--ink-primary);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -49,7 +62,14 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom ultra-clean desktop scrollbars */
+.warm-desk-bg {
+  background:
+    radial-gradient(circle at 18% 8%, rgba(255, 226, 184, 0.34) 0%, transparent 42%),
+    radial-gradient(circle at 84% 12%, rgba(255, 236, 204, 0.28) 0%, transparent 38%),
+    #fffaf2;
+}
+
+/* Warm quiet desktop scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -58,9 +78,9 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(128, 134, 148, 0.28);
+  background: rgba(140, 133, 120, 0.24);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 134, 148, 0.45);
+  background: rgba(140, 133, 120, 0.42);
 }

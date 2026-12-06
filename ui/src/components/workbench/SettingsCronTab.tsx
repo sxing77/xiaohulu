@@ -8,6 +8,22 @@ export interface SettingsCronTabProps {
   onDataChanged: () => void | Promise<void>;
 }
 
+function validateCronRuleClient(rule: string): string | null {
+  const trimmed = rule.trim();
+  if (!trimmed) return '请填写时间规则（如：每天 08:30、工作日 15:00、周末 10:00、每小时）';
+  if (/^每小时$/.test(trimmed)) return null;
+  const m = trimmed.match(/^(?:(每天|工作日|周末)\s*)?(\d{1,2})\s*[:：]\s*(\d{1,2})$/);
+  if (!m) {
+    return '格式不支持，请使用「每天 08:30」「工作日 15:00」「周末 10:00」或「每小时」';
+  }
+  const h = Number(m[2]);
+  const min = Number(m[3]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) {
+    return '时间超出有效范围（小时需在 0–23，分钟需在 0–59）';
+  }
+  return null;
+}
+
 export function SettingsCronTab({
   schedules,
   onSchedulesChange,
@@ -27,6 +43,12 @@ export function SettingsCronTab({
 
   const addSchedule = async () => {
     if (!newSchName.trim() || !newSchPrompt.trim() || saving) return;
+    const cronText = newSchCron.trim() || '每天 08:30';
+    const cronErr = validateCronRuleClient(cronText);
+    if (cronErr) {
+      flashCron(false, cronErr, 4500);
+      return;
+    }
     setSaving(true);
     try {
       const next: ScheduleItem[] = [
@@ -34,7 +56,7 @@ export function SettingsCronTab({
         {
           id: `sch_${Date.now()}`,
           name: newSchName.trim(),
-          cron: newSchCron.trim() || '每天 08:30',
+          cron: cronText,
           prompt: newSchPrompt.trim(),
           enabled: true,
         },
@@ -120,10 +142,10 @@ export function SettingsCronTab({
 
   return (
     <div className="space-y-4">
-      <div className="pb-3 border-b border-[#e2e5ec]">
-        <div className="text-[13px] font-semibold text-[#161922]">定时任务与主动提醒</div>
-        <p className="text-[11.5px] text-[#545b6b] mt-0.5">
-          到点自动调用大脑与 <span className="font-mono text-[#161922]">dsh-search</span>，结果以 60 秒活卡片吐到桌面（可随时点击「试跑吐活卡」）
+      <div className="pb-3 border-b border-[#eee8dc]">
+        <div className="text-[13px] font-semibold text-[#302c25]">定时任务与主动提醒</div>
+        <p className="text-[11.5px] text-[#6f685c] mt-0.5">
+          到点自动调用大脑与 <span className="font-mono text-[#302c25]">dsh-search</span>，结果以 60 秒活卡片吐到桌面（可随时点击「试跑吐活卡」）
         </p>
       </div>
 
@@ -131,7 +153,7 @@ export function SettingsCronTab({
         <div
           className={`px-3 py-2 rounded-[8px] border text-[12px] font-medium ${
             cronMsg.ok
-              ? 'bg-[#1f7a53]/10 border-[#1f7a53]/25 text-[#1f7a53]'
+              ? 'bg-[#d97630]/10 border-[#d97630]/25 text-[#d97630]'
               : 'bg-[#b4690e]/10 border-[#b4690e]/25 text-[#b4690e]'
           }`}
         >
@@ -145,23 +167,23 @@ export function SettingsCronTab({
           e.preventDefault();
           void addSchedule();
         }}
-        className="rounded-[10px] border border-[#e2e5ec] bg-[#f7f8fa] p-3.5 space-y-2.5 text-[12px]"
+        className="rounded-[10px] border border-[#eee8dc] bg-[#fffaf6] p-3.5 space-y-2.5 text-[12px]"
       >
-        <div className="font-semibold text-[#161922]">新建定时任务</div>
+        <div className="font-semibold text-[#302c25]">新建定时任务</div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <input
             type="text"
             value={newSchName}
             onChange={(e) => setNewSchName(e.target.value)}
             placeholder="任务名（如：午间财经速览）"
-            className="rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+            className="rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
           />
           <input
             type="text"
             value={newSchCron}
             onChange={(e) => setNewSchCron(e.target.value)}
             placeholder="时间规则（如：每天 12:30）"
-            className="rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+            className="rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
           />
         </div>
         <div className="flex flex-col sm:flex-row gap-2">
@@ -170,41 +192,47 @@ export function SettingsCronTab({
             value={newSchPrompt}
             onChange={(e) => setNewSchPrompt(e.target.value)}
             placeholder="到点要让小葫芦做什么？（如：查今天黄金走势和科技要闻）"
-            className="flex-1 min-w-0 rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+            className="flex-1 min-w-0 rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
           />
           <button
             type="submit"
             disabled={saving || !newSchName.trim() || !newSchPrompt.trim()}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-[7px] bg-[#181c26] hover:bg-[#252b38] text-white text-[12px] font-semibold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-[7px] bg-[#302c25] hover:bg-[#252b38] text-white text-[12px] font-semibold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
           >
             {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
             <span>添加定时任务</span>
           </button>
         </div>
+        <div className="text-[11px] text-[#969081]">
+          支持规则：<span className="font-mono text-[#6f685c]">每天 08:30</span> ·{' '}
+          <span className="font-mono text-[#6f685c]">工作日 15:00</span> ·{' '}
+          <span className="font-mono text-[#6f685c]">周末 10:00</span> ·{' '}
+          <span className="font-mono text-[#6f685c]">每小时</span>
+        </div>
       </form>
 
       {/* Schedule List */}
       {schedules.length === 0 ? (
-        <div className="rounded-[10px] border border-dashed border-[#cfd4df] bg-[#f7f8fa] p-6 text-center space-y-1.5">
-          <Clock className="w-5 h-5 text-[#838b9c] mx-auto" />
-          <div className="text-[13px] font-medium text-[#161922]">暂无定时任务</div>
-          <p className="text-[11.5px] text-[#545b6b]">可在上方表单添加每日晨报或行情巡检任务。</p>
+        <div className="rounded-[10px] border border-dashed border-[#e5dfd5] bg-[#fffaf6] p-6 text-center space-y-1.5">
+          <Clock className="w-5 h-5 text-[#969081] mx-auto" />
+          <div className="text-[13px] font-medium text-[#302c25]">暂无定时任务</div>
+          <p className="text-[11.5px] text-[#6f685c]">可在上方表单添加每日晨报或行情巡检任务。</p>
         </div>
       ) : (
         <div className="space-y-2.5">
           {schedules.map((s) => (
             <div
               key={s.id}
-              className="rounded-[10px] border border-[#e2e5ec] bg-white p-3.5 flex items-center justify-between gap-3 flex-wrap"
+              className="rounded-[10px] border border-[#eee8dc] bg-white p-3.5 flex items-center justify-between gap-3 flex-wrap"
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[13px] font-semibold text-[#161922]">{s.name}</span>
-                  <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-[#f7f8fa] border border-[#e2e5ec] text-[#545b6b] font-mono">
+                  <span className="text-[13px] font-semibold text-[#302c25]">{s.name}</span>
+                  <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-[#fffaf6] border border-[#eee8dc] text-[#6f685c] font-mono">
                     {s.cron}
                   </span>
                 </div>
-                <div className="text-[12px] text-[#545b6b] truncate" title={s.prompt}>
+                <div className="text-[12px] text-[#6f685c] truncate" title={s.prompt}>
                   {s.prompt}
                 </div>
               </div>
@@ -214,7 +242,7 @@ export function SettingsCronTab({
                   type="button"
                   disabled={runningSchId === s.id}
                   onClick={() => void testRunSchedule(s)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[7px] bg-[#d95d39]/10 hover:bg-[#d95d39]/15 border border-[#d95d39]/25 text-[#b84523] text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[7px] bg-[#ff9955]/10 hover:bg-[#ff9955]/15 border border-[#ff9955]/25 text-[#d97630] text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {runningSchId === s.id ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -229,8 +257,8 @@ export function SettingsCronTab({
                   onClick={() => void toggleSchedule(s.id)}
                   className={`px-2.5 py-1.5 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
                     s.enabled
-                      ? 'bg-[#1f7a53]/10 text-[#1f7a53] border border-[#1f7a53]/25'
-                      : 'bg-[#f7f8fa] text-[#545b6b] border border-[#e2e5ec] hover:bg-[#eff1f5]'
+                      ? 'bg-[#d97630]/10 text-[#d97630] border border-[#d97630]/25'
+                      : 'bg-[#fffaf6] text-[#6f685c] border border-[#eee8dc] hover:bg-[#f6f1e7]'
                   }`}
                 >
                   {s.enabled ? '已启用' : '已暂停'}
@@ -239,7 +267,7 @@ export function SettingsCronTab({
                 <button
                   type="button"
                   onClick={() => void deleteSchedule(s.id)}
-                  className="p-1.5 rounded-[7px] hover:bg-[#d95d39]/10 text-[#838b9c] hover:text-[#b84523] transition-colors cursor-pointer"
+                  className="p-1.5 rounded-[7px] hover:bg-[#ff9955]/10 text-[#969081] hover:text-[#d97630] transition-colors cursor-pointer"
                   title="删除定时任务"
                 >
                   <Trash2 className="w-3.5 h-3.5" />

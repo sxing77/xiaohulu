@@ -1,15 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   Check,
+  Database,
   Eye,
   Loader2,
   Plus,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { api, type ProviderConfig } from '../../lib/api';
+import { api, type HarnessConfig, type ProviderConfig } from '../../lib/api';
 
 const PROVIDER_PRESETS: Array<{ label: string; name: string; baseURL: string; model: string }> = [
   {
@@ -61,6 +63,35 @@ export function SettingsModelsTab({
   const [discovering, setDiscovering] = useState(false);
   const [configMsg, setConfigMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [testResults, setTestResults] = useState<Record<number, { ok: boolean; pending?: boolean; text: string }>>({});
+  const [harness, setHarness] = useState<HarnessConfig | null>(null);
+  const [harnessLbmOk, setHarnessLbmOk] = useState(false);
+  const [savingHarness, setSavingHarness] = useState(false);
+
+  useEffect(() => {
+    void api
+      .getHarnessConfig()
+      .then((res) => {
+        setHarness(res.config);
+        setHarnessLbmOk(Boolean(res.lbm?.available));
+      })
+      .catch(() => {
+        /* ignore */
+      });
+  }, []);
+
+  const patchHarness = async (patch: Partial<HarnessConfig>) => {
+    if (savingHarness) return;
+    setSavingHarness(true);
+    try {
+      const res = await api.saveHarnessConfig(patch);
+      setHarness(res.config);
+      flashMsg(true, 'LBM 原生管线设置已生效', 2200);
+    } catch (err) {
+      flashMsg(false, `保存管线设置失败：${(err as Error).message}`);
+    } finally {
+      setSavingHarness(false);
+    }
+  };
 
   const flashMsg = (ok: boolean, text: string, ms = 3000) => {
     setConfigMsg({ ok, text });
@@ -176,13 +207,106 @@ export function SettingsModelsTab({
 
   return (
     <div className="space-y-4">
+      {/* LBM-Native In-Process Harness Card */}
+      {harness && (
+        <div className="rounded-[14px] border border-[#f2d0b1] bg-[#fffaf2] p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="w-6 h-6 rounded-full bg-[#fff3e6] text-[#d97630] inline-flex items-center justify-center">
+                <Database className="w-3.5 h-3.5" />
+              </span>
+              <div>
+                <div className="text-[13px] font-semibold text-[#302c25]">
+                  LBM 原生无损管线（零压缩 · 跨端共享记忆）
+                </div>
+                <div className="text-[11px] text-[#6f685c]">
+                  内置原生函数调用，无外部 Hook 注入/脚本劫持，工作机终端安全软件零拦截
+                </div>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+              <ShieldCheck className="w-3 h-3" />
+              {harnessLbmOk ? 'LBM 总线已接通' : 'LBM 未检测到（自动降级）'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[11.5px]">
+            <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] bg-white border border-[#eee8dc]">
+              <div>
+                <div className="font-medium text-[#302c25]">微热窗（不压缩原文）</div>
+                <div className="text-[10.5px] text-[#969081]">0 轮纯 LBM · 2 轮承接“刚才那个”</div>
+              </div>
+              <div className="inline-flex rounded-[8px] border border-[#e8e3d8] bg-[#fffaf6] p-0.5 shrink-0">
+                {([0, 2] as const).map((turns) => (
+                  <button
+                    key={turns}
+                    type="button"
+                    disabled={savingHarness}
+                    onClick={() => void patchHarness({ hotWindowTurns: turns })}
+                    className={`px-2 py-0.5 rounded-[6px] text-[11px] font-medium cursor-pointer transition-colors ${
+                      harness.hotWindowTurns === turns
+                        ? 'bg-[#ff9955] text-white'
+                        : 'text-[#6f685c] hover:text-[#302c25]'
+                    }`}
+                  >
+                    {turns === 0 ? '0 轮' : '2 轮'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] bg-white border border-[#eee8dc] cursor-pointer">
+              <div>
+                <div className="font-medium text-[#302c25]">发问前 LBM 自动召回指针</div>
+                <div className="text-[10.5px] text-[#969081]">0 Token 本地检索，按需无损展开</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={harness.autoRecall}
+                disabled={savingHarness}
+                onChange={(e) => void patchHarness({ autoRecall: e.target.checked })}
+                className="accent-[#ff9955]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] bg-white border border-[#eee8dc] cursor-pointer">
+              <div>
+                <div className="font-medium text-[#302c25]">大输出自动 LBM 卸载</div>
+                <div className="text-[10.5px] text-[#969081]">&gt;3KB 工具结果存 stash 省 Token</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={harness.autoStash}
+                disabled={savingHarness}
+                onChange={(e) => void patchHarness({ autoStash: e.target.checked })}
+                className="accent-[#ff9955]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] bg-white border border-[#eee8dc] cursor-pointer">
+              <div>
+                <div className="font-medium text-[#302c25]">问答后无损归档进 LBM</div>
+                <div className="text-[10.5px] text-[#969081]">自动脱敏入库，与 Codex/AGY 互通</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={harness.autoArchive}
+                disabled={savingHarness}
+                onChange={(e) => void patchHarness({ autoArchive: e.target.checked })}
+                className="accent-[#ff9955]"
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
       {/* Header Toolbar */}
-      <div className="flex items-start justify-between gap-3 flex-wrap pb-3 border-b border-[#e2e5ec]">
+      <div className="flex items-start justify-between gap-3 flex-wrap pb-3 border-b border-[#eee8dc]">
         <div className="min-w-0">
-          <div className="text-[13px] font-semibold text-[#161922]">大模型故障转移序列</div>
-          <p className="text-[11.5px] text-[#545b6b] mt-0.5">
+          <div className="text-[13px] font-semibold text-[#302c25]">大模型故障转移序列</div>
+          <p className="text-[11.5px] text-[#6f685c] mt-0.5">
             按从上到下优先级自动故障转移 · 配置仅存于{' '}
-            <span className="font-mono text-[#161922]">~/.xiaohulu/config.json</span>
+            <span className="font-mono text-[#302c25]">~/.xiaohulu/config.json</span>
           </p>
         </div>
 
@@ -191,12 +315,12 @@ export function SettingsModelsTab({
             type="button"
             disabled={discovering}
             onClick={() => void discoverLocal()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[7px] border border-[#e2e5ec] hover:border-[#cfd4df] bg-white hover:bg-[#eff1f5] text-[12px] font-medium text-[#161922] transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[7px] border border-[#eee8dc] hover:border-[#e5dfd5] bg-white hover:bg-[#f6f1e7] text-[12px] font-medium text-[#302c25] transition-colors cursor-pointer disabled:opacity-50"
           >
             {discovering ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#545b6b]" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#6f685c]" />
             ) : (
-              <Sparkles className="w-3.5 h-3.5 text-[#d95d39]" />
+              <Sparkles className="w-3.5 h-3.5 text-[#ff9955]" />
             )}
             <span>探测 Ollama</span>
           </button>
@@ -205,7 +329,7 @@ export function SettingsModelsTab({
             type="button"
             disabled={savingConfig}
             onClick={() => void saveProviders()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#d95d39] hover:bg-[#c54f2d] text-white text-[12px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] bg-[#ff9955] hover:bg-[#c54f2d] text-white text-[12px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
           >
             {savingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
             <span>保存配置</span>
@@ -217,7 +341,7 @@ export function SettingsModelsTab({
         <div
           className={`px-3 py-2 rounded-[8px] border text-[12px] font-medium ${
             configMsg.ok
-              ? 'bg-[#1f7a53]/10 border-[#1f7a53]/25 text-[#1f7a53]'
+              ? 'bg-[#d97630]/10 border-[#d97630]/25 text-[#d97630]'
               : 'bg-[#b4690e]/10 border-[#b4690e]/25 text-[#b4690e]'
           }`}
         >
@@ -227,22 +351,22 @@ export function SettingsModelsTab({
 
       {/* Provider Presets */}
       <div className="flex items-center gap-1.5 flex-wrap text-[11.5px]">
-        <span className="text-[#545b6b] font-medium mr-0.5">快速添加：</span>
+        <span className="text-[#6f685c] font-medium mr-0.5">快速添加：</span>
         {PROVIDER_PRESETS.map((pr) => (
           <button
             key={pr.label}
             type="button"
             onClick={() => addPreset(pr)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#f7f8fa] hover:bg-[#eff1f5] border border-[#e2e5ec] hover:border-[#cfd4df] text-[#161922] font-medium transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#fffaf6] hover:bg-[#f6f1e7] border border-[#eee8dc] hover:border-[#e5dfd5] text-[#302c25] font-medium transition-colors cursor-pointer"
           >
-            <Plus className="w-3 h-3 text-[#545b6b]" />
+            <Plus className="w-3 h-3 text-[#6f685c]" />
             <span>{pr.label}</span>
           </button>
         ))}
         <button
           type="button"
           onClick={() => addPreset()}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-white hover:bg-[#f7f8fa] border border-dashed border-[#cfd4df] text-[#545b6b] hover:text-[#161922] font-medium transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-white hover:bg-[#fffaf6] border border-dashed border-[#e5dfd5] text-[#6f685c] hover:text-[#302c25] font-medium transition-colors cursor-pointer"
         >
           <Plus className="w-3 h-3" />
           <span>自定义</span>
@@ -251,9 +375,9 @@ export function SettingsModelsTab({
 
       {/* Providers Priority List */}
       {providers.length === 0 ? (
-        <div className="rounded-[10px] border border-dashed border-[#cfd4df] bg-[#f7f8fa] p-6 text-center space-y-1.5">
-          <div className="text-[13px] font-medium text-[#161922]">暂未配置任何模型供应商</div>
-          <p className="text-[11.5px] text-[#545b6b]">
+        <div className="rounded-[10px] border border-dashed border-[#e5dfd5] bg-[#fffaf6] p-6 text-center space-y-1.5">
+          <div className="text-[13px] font-medium text-[#302c25]">暂未配置任何模型供应商</div>
+          <p className="text-[11.5px] text-[#6f685c]">
             可点击上方预设快速添加，或点击「探测 Ollama」扫描本机推理服务。
           </p>
         </div>
@@ -266,11 +390,11 @@ export function SettingsModelsTab({
             return (
               <div
                 key={idx}
-                className="rounded-[10px] border border-[#e2e5ec] bg-[#f7f8fa] p-3.5 space-y-3"
+                className="rounded-[10px] border border-[#eee8dc] bg-[#fffaf6] p-3.5 space-y-3"
               >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2 min-w-0 flex-1">
-                    <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded-[5px] bg-[#181c26] text-white shrink-0 tnum">
+                    <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded-[5px] bg-[#302c25] text-white shrink-0 tnum">
                       #{idx + 1}
                     </span>
                     <input
@@ -278,10 +402,10 @@ export function SettingsModelsTab({
                       value={p.name}
                       onChange={(e) => updateProvider(idx, { name: e.target.value })}
                       aria-label={`供应商 ${idx + 1} 名称`}
-                      className="min-w-0 flex-1 max-w-[240px] text-[13px] font-semibold text-[#161922] bg-transparent outline-none border-b border-transparent focus:border-[#d95d39] px-0.5 py-0.5"
+                      className="min-w-0 flex-1 max-w-[240px] text-[13px] font-semibold text-[#302c25] bg-transparent outline-none border-b border-transparent focus:border-[#ff9955] px-0.5 py-0.5"
                     />
                     {visionChecked && (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] bg-[#1f7a53]/10 text-[#1f7a53] text-[10px] font-medium shrink-0">
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] bg-[#d97630]/10 text-[#d97630] text-[10px] font-medium shrink-0">
                         <Eye className="w-3 h-3" />
                         识图
                       </span>
@@ -293,9 +417,9 @@ export function SettingsModelsTab({
                       <span
                         className={`text-[11px] font-medium max-w-[200px] truncate ${
                           testState.pending
-                            ? 'text-[#545b6b]'
+                            ? 'text-[#6f685c]'
                             : testState.ok
-                              ? 'text-[#1f7a53]'
+                              ? 'text-[#d97630]'
                               : 'text-[#b4690e]'
                         }`}
                         title={testState.text}
@@ -306,7 +430,7 @@ export function SettingsModelsTab({
                     <button
                       type="button"
                       onClick={() => void testProvider(idx)}
-                      className="px-2.5 py-1 rounded-[6px] border border-[#e2e5ec] hover:border-[#cfd4df] bg-white hover:bg-[#eff1f5] text-[11px] font-medium text-[#161922] transition-colors cursor-pointer"
+                      className="px-2.5 py-1 rounded-[6px] border border-[#eee8dc] hover:border-[#e5dfd5] bg-white hover:bg-[#f6f1e7] text-[11px] font-medium text-[#302c25] transition-colors cursor-pointer"
                     >
                       测速
                     </button>
@@ -314,7 +438,7 @@ export function SettingsModelsTab({
                       type="button"
                       disabled={idx === 0}
                       onClick={() => moveProvider(idx, -1)}
-                      className="p-1 rounded-[6px] hover:bg-[#eff1f5] text-[#545b6b] hover:text-[#161922] disabled:opacity-35 cursor-pointer disabled:cursor-default"
+                      className="p-1 rounded-[6px] hover:bg-[#f6f1e7] text-[#6f685c] hover:text-[#302c25] disabled:opacity-35 cursor-pointer disabled:cursor-default"
                       title="上移优先级"
                     >
                       <ArrowUp className="w-3.5 h-3.5" />
@@ -323,7 +447,7 @@ export function SettingsModelsTab({
                       type="button"
                       disabled={idx === providers.length - 1}
                       onClick={() => moveProvider(idx, 1)}
-                      className="p-1 rounded-[6px] hover:bg-[#eff1f5] text-[#545b6b] hover:text-[#161922] disabled:opacity-35 cursor-pointer disabled:cursor-default"
+                      className="p-1 rounded-[6px] hover:bg-[#f6f1e7] text-[#6f685c] hover:text-[#302c25] disabled:opacity-35 cursor-pointer disabled:cursor-default"
                       title="下移优先级"
                     >
                       <ArrowDown className="w-3.5 h-3.5" />
@@ -331,7 +455,7 @@ export function SettingsModelsTab({
                     <button
                       type="button"
                       onClick={() => removeProvider(idx)}
-                      className="p-1 rounded-[6px] hover:bg-[#d95d39]/10 text-[#838b9c] hover:text-[#b84523] cursor-pointer"
+                      className="p-1 rounded-[6px] hover:bg-[#ff9955]/10 text-[#969081] hover:text-[#d97630] cursor-pointer"
                       title="删除供应商"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -341,7 +465,7 @@ export function SettingsModelsTab({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[12px]">
                   <div className="min-w-0">
-                    <label className="text-[10.5px] text-[#545b6b] block mb-1">
+                    <label className="text-[10.5px] text-[#6f685c] block mb-1">
                       Base URL (OpenAI 兼容)
                     </label>
                     <input
@@ -349,21 +473,21 @@ export function SettingsModelsTab({
                       value={p.baseURL}
                       onChange={(e) => updateProvider(idx, { baseURL: e.target.value })}
                       placeholder="https://api.deepseek.com/v1"
-                      className="w-full rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+                      className="w-full rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
                     />
                   </div>
                   <div className="min-w-0">
-                    <label className="text-[10.5px] text-[#545b6b] block mb-1">模型名</label>
+                    <label className="text-[10.5px] text-[#6f685c] block mb-1">模型名</label>
                     <input
                       type="text"
                       value={p.model}
                       onChange={(e) => updateProvider(idx, { model: e.target.value })}
                       placeholder="deepseek-chat"
-                      className="w-full rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+                      className="w-full rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
                     />
                   </div>
                   <div className="min-w-0">
-                    <label className="text-[10.5px] text-[#545b6b] block mb-1 truncate">
+                    <label className="text-[10.5px] text-[#6f685c] block mb-1 truncate">
                       API Key {p.hasKey ? `（已存 ${p.apiKeyMasked}）` : '（本机可留空）'}
                     </label>
                     <input
@@ -376,21 +500,21 @@ export function SettingsModelsTab({
                         })
                       }
                       placeholder={p.hasKey ? '留空保持原 Key' : 'sk-...'}
-                      className="w-full rounded-[7px] border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#161922] placeholder:text-[#838b9c] outline-none focus:border-[#d95d39]"
+                      className="w-full rounded-[7px] border border-[#eee8dc] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#302c25] placeholder:text-[#969081] outline-none focus:border-[#ff9955]"
                     />
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#e2e5ec]/80 flex-wrap">
-                  <label className="inline-flex items-center gap-2 text-[11.5px] text-[#161922] cursor-pointer select-none">
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#eee8dc]/80 flex-wrap">
+                  <label className="inline-flex items-center gap-2 text-[11.5px] text-[#302c25] cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={visionChecked}
                       onChange={(e) => updateProvider(idx, { vision: e.target.checked })}
-                      className="w-3.5 h-3.5 accent-[#d95d39] rounded cursor-pointer"
+                      className="w-3.5 h-3.5 accent-[#ff9955] rounded cursor-pointer"
                     />
                     <span className="font-medium">支持识图</span>
-                    <span className="text-[10.5px] text-[#838b9c]">
+                    <span className="text-[10.5px] text-[#969081]">
                       {typeof p.vision === 'boolean'
                         ? p.vision
                           ? '已手动开启多模态图片输入'
@@ -400,7 +524,7 @@ export function SettingsModelsTab({
                           : '默认文本对话，可手动勾选'}
                     </span>
                   </label>
-                  {p.note && <span className="text-[10.5px] text-[#838b9c] truncate">{p.note}</span>}
+                  {p.note && <span className="text-[10.5px] text-[#969081] truncate">{p.note}</span>}
                 </div>
               </div>
             );

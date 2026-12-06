@@ -1,0 +1,90 @@
+/**
+ * Stage 2: In-Process PostTool LBM Auto-Stash Hook (mirrors `[LBM AUTO-STASHED]` + `dsh` spill).
+ *
+ * When a tool returns an oversized payload (> stashThresholdChars), we NEVER dump 15 KB of raw
+ * noise into the LLM prompt (which burns tokens and slows down inference). Instead:
+ * 1. Pipe the full payload losslessly via `lbm stash` (stdin, auto-redacted, shell: false).
+ * 2. Hand the LLM a compact summary + head preview + exact `refId`.
+ * 3. If the LLM needs specific numbers/paragraphs from the raw output, it calls `lbm_search({ refId })`.
+ */
+
+import type { CapabilityResult } from '../contract.js';
+import { lbmStashPayload } from '../lbm.js';
+import type { HarnessConfig, PostToolResult } from './types.js';
+
+/** Never re-stash the recall tool itself (that would create a pointless loop). */
+const SKIP_STASH_TOOLS = new Set(['lbm-search', 'lbm_search', 'memory', 'time']);
+
+export async function runPostToolSpill(
+  capId: string,
+  capName: string,
+  result: CapabilityResult,
+  config: HarnessConfig,
+): Promise<PostToolResult> {
+  const fullPayload = JSON.stringify({
+    summary: result.answer,
+    confidence: result.confidence,
+    data: result.data ?? null,
+    gaps: result.limits?.gaps ?? [],
+  });
+
+  const originalChars = fullPayload.length;
+  if (!config.autoStash || SKIP_STASH_TOOLS.has(capId) || originalChars <= config.stashThresholdChars) {
+    return {
+      content: fullPayload,
+      stashed: false,
+      refId: null,
+      originalChars,
+      savedChars: 0,
+    };
+  }
+
+  // Offload full verbatim output into LBM `stash` drawer (auto-redacted, stdin-piped, zero shell)
+  const stashRes = await lbmStashPayload(fullPayload, {
+    tag: capId.replace(/[^a-zA-Z0-9_-]/g, '_'),
+    summary: `${capName} 原始工具输出（${originalChars} 字符）`,
+    session: 'xiaohulu-tool',
+  });
+
+  const previewSummary = (result.answer || '').slice(0, 600);
+  const rawDataPreview =
+    result.data !== undefined && result.data !== null
+      ? JSON.stringify(result.data).slice(0, 600)
+      : '';
+
+  if (stashRes.ok && stashRes.refId) {
+    const compact = JSON.stringify({
+      lbmAutoStashed: true,
+      refId: stashRes.refId,
+      originalChars,
+      summary: previewSummary,
+      confidence: result.confidence,
+      preview: rawDataPreview,
+      gaps: result.limits?.gaps ?? [],
+      recallHint: `完整无损输出（${originalChars} 字符）已存入 LBM (refId=${stashRes.refId})；如需精查正文细节请调用 lbm_search({ refId: "${stashRes.refId}" })。`,
+    });
+    return {
+      content: compact,
+      stashed: true,
+      refId: stashRes.refId,
+      originalChars,
+      savedChars: Math.max(0, originalChars - compact.length),
+    };
+  }
+
+  // Graceful degradation if `lbm.exe` is unavailable on a clean machine: still protect token budget cleanly
+  const safeCap = JSON.stringify({
+    summary: (result.answer || '').slice(0, 1400),
+    confidence: result.confidence,
+    dataPreview: rawDataPreview.slice(0, 1200),
+    truncatedChars: Math.max(0, originalChars - 2600),
+    gaps: result.limits?.gaps ?? [],
+  });
+  return {
+    content: safeCap,
+    stashed: false,
+    refId: null,
+    originalChars,
+    savedChars: Math.max(0, originalChars - safeCap.length),
+  };
+}

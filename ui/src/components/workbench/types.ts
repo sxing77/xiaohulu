@@ -59,7 +59,7 @@ export const INTENT_META: Record<
   },
 };
 
-export const INTENT_ORDER: AskIntent[] = ['free', 'oa', 'mem', 'trip', 'files'];
+export const INTENT_ORDER: AskIntent[] = ['free', 'oa', 'mem', 'trip'];
 
 export function nowHHMM(): string {
   const d = new Date();
