@@ -60,20 +60,20 @@ export function parseDsmlToolCalls(input: string): { toolCalls: ToolCall[]; clea
   if (!text.includes('DSML')) return { toolCalls: [], cleanText: text };
 
   const toolCalls: ToolCall[] = [];
-  // 匹配每个 <｜｜DSML｜｜ invoke name="xxx"> ... </｜｜DSML｜｜ invoke>
-  const invokeRe = /<｜｜DSML｜｜\s*invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/｜｜DSML｜｜\s*invoke\s*>/g;
+  // 兼容全角双竖线 `<｜｜DSML｜｜...>`、单竖线 `<｜DSML｜...>` 与半角 `<|DSML|...>`
+  const BAR = '[｜|]{1,2}';
+  const invokeRe = new RegExp(`<${BAR}DSML${BAR}\\s*invoke\\s+name="([^"]+)"[^>]*>([\\s\\S]*?)<\\/${BAR}DSML${BAR}\\s*invoke\\s*>`, 'g');
+  const paramRe = new RegExp(`<${BAR}DSML${BAR}\\s*parameter\\s+name="([^"]+)"([^>]*)>([\\s\\S]*?)(?:<\\/${BAR}DSML${BAR}\\s*parameter\\s*>|\\/>)`, 'g');
+
   for (const m of text.matchAll(invokeRe)) {
     const name = m[1]?.trim();
     const body = m[2] ?? '';
     if (!name) continue;
     const args: Record<string, unknown> = {};
-    // 参数可能是自闭合或成对形式
-    const paramRe = /<｜｜DSML｜｜\s*parameter\s+name="([^"]+)"([^>]*)>([\s\S]*?)(?:<\/｜｜DSML｜｜\s*parameter\s*>|\/>)/g;
     for (const pm of body.matchAll(paramRe)) {
       const key = pm[1]?.trim();
       if (!key) continue;
       const rawValue = (pm[3] ?? '').trim();
-      // string="true" 之外的都尝试按 JSON 解析（数字/布尔/数组）
       if (/\bstring="true"/.test(pm[2] ?? '')) {
         args[key] = rawValue;
       } else {
@@ -91,12 +91,13 @@ export function parseDsmlToolCalls(input: string): { toolCalls: ToolCall[]; clea
     });
   }
 
-  // 去掉所有 DSML 标记，保留可能夹在中间的普通文字
+  // 无论是否解析出合法调用，一律剥除所有 DSML 标记（含残缺块），绝不让乱码泄露给用户
   const cleanText = text
-    .replace(/<｜｜DSML｜｜\s*calls\s*>[\s\S]*?<\/｜｜DSML｜｜\s*calls\s*>/g, '')
-    .replace(/<｜｜DSML｜｜[\s\S]*?<\/｜｜DSML｜｜\s*(?:invoke|parameter)\s*>/g, '')
-    .replace(/<｜｜DSML｜｜[^>]*\/>/g, '')
-    .replace(/<\/?｜｜DSML｜｜[^>]*>/g, '')
+    .replace(new RegExp(`<${BAR}DSML${BAR}\\s*function_calls\\s*>[\\s\\S]*?<\\/${BAR}DSML${BAR}\\s*function_calls\\s*>`, 'g'), '')
+    .replace(new RegExp(`<${BAR}DSML${BAR}\\s*calls\\s*>[\\s\\S]*?<\\/${BAR}DSML${BAR}\\s*calls\\s*>`, 'g'), '')
+    .replace(new RegExp(`<${BAR}DSML${BAR}[\\s\\S]*?<\\/${BAR}DSML${BAR}\\s*(?:invoke|parameter|calls|function_calls)\\s*>`, 'g'), '')
+    .replace(new RegExp(`<${BAR}DSML${BAR}[\\s\\S]*$`, 'g'), '')
+    .replace(new RegExp(`<\\/?${BAR}DSML${BAR}[^>]*>`, 'g'), '')
     .trim();
 
   return { toolCalls, cleanText };
@@ -331,12 +332,12 @@ export class LLMClient {
     // 解析出来重新当成 toolCalls，避免这串标记被当成"最终回答"展示给用户。
     let toolCalls: ToolCall[] = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
     let finalContent = content ?? '';
-    if (toolCalls.length === 0 && finalContent.includes('DSML')) {
+    if (finalContent.includes('DSML')) {
       const parsed = parseDsmlToolCalls(finalContent);
-      if (parsed.toolCalls.length > 0) {
+      if (toolCalls.length === 0 && parsed.toolCalls.length > 0) {
         toolCalls = parsed.toolCalls;
-        finalContent = parsed.cleanText;
       }
+      finalContent = parsed.cleanText;
     }
 
     return {
@@ -424,6 +425,32 @@ export class LLMClient {
       let reasoningAcc = '';
       let finishReason = 'stop';
       const toolMap = new Map<number, ToolCall>();
+      // 流式 DSML 防闪烁闸门：一旦检测到 `<｜` / `<|` 前缀，先暂存，确认是 DSML 就彻底静默不推给 UI
+      let pendingStream = '';
+      let inDsmlBlock = false;
+      const emitSafeDelta = (chunk: string) => {
+        if (!onDelta || !chunk || inDsmlBlock) return;
+        pendingStream += chunk;
+        // 已经明确进入 DSML 标记：立即截断并静默后续流
+        const dsmlIdx = pendingStream.search(/<[｜|]{1,2}DSML/);
+        if (dsmlIdx !== -1) {
+          const safePrefix = pendingStream.slice(0, dsmlIdx);
+          if (safePrefix) onDelta(safePrefix);
+          pendingStream = '';
+          inDsmlBlock = true;
+          return;
+        }
+        // 末尾如果可能是 `<｜DSML` 的未完整前缀（最多 10 字符），先留一小段缓冲再推
+        const tailMatch = pendingStream.match(/<[｜|]{0,2}(?:D(?:S(?:M(?:L)?)?)?)?$/);
+        if (tailMatch && tailMatch.index !== undefined) {
+          const safe = pendingStream.slice(0, tailMatch.index);
+          if (safe) onDelta(safe);
+          pendingStream = pendingStream.slice(tailMatch.index);
+          return;
+        }
+        onDelta(pendingStream);
+        pendingStream = '';
+      };
 
       const processLine = (rawLine: string) => {
         const line = rawLine.trim();
@@ -446,7 +473,7 @@ export class LLMClient {
 
         if (typeof delta.content === 'string' && delta.content.length > 0) {
           contentAcc += delta.content;
-          if (onDelta) onDelta(delta.content);
+          emitSafeDelta(delta.content);
         }
         if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
           reasoningAcc += delta.reasoning_content;
@@ -490,21 +517,24 @@ export class LLMClient {
         }
       }
 
+      // 冲洗非 DSML 尾部缓冲
+      if (pendingStream && !inDsmlBlock && onDelta) {
+        onDelta(pendingStream);
+        pendingStream = '';
+      }
+
       let finalContent = contentAcc.trim() ? contentAcc : reasoningAcc;
       if (!contentAcc.trim() && reasoningAcc && onDelta) {
         onDelta(reasoningAcc);
       }
 
       let streamToolCalls = [...toolMap.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
-      // DSML 兜底：流式累积的 content 里若出现原生工具标记，解析成 toolCalls。
-      // 注意：这部分文本已经通过 onDelta 推给前端了，调用方需在最终渲染时以
-      // 返回的 cleanText 为准（agent 会用它覆盖 finalText）。
-      if (streamToolCalls.length === 0 && finalContent.includes('DSML')) {
+      if (finalContent.includes('DSML')) {
         const parsed = parseDsmlToolCalls(finalContent);
-        if (parsed.toolCalls.length > 0) {
+        if (streamToolCalls.length === 0 && parsed.toolCalls.length > 0) {
           streamToolCalls = parsed.toolCalls;
-          finalContent = parsed.cleanText;
         }
+        finalContent = parsed.cleanText;
       }
 
       this.lastError = null;

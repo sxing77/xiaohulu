@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ArrowUp, ChevronDown, ImagePlus, Square, X } from 'lucide-react';
+import { ArrowRight, ArrowUp, Check, ChevronDown, Eye, ImagePlus, Loader2, Settings2, Square, X } from 'lucide-react';
 import type { AskIntent, StatusResponse } from '../../lib/api';
 import { extractImagesFromClipboard, type AttachedImage } from '../../lib/image';
 import { INTENT_META, INTENT_ORDER, type SettingsTab } from './types';
@@ -20,7 +20,6 @@ const PALETTE_COMMANDS: PaletteCommand[] = [
   { id: 'cmd-oa', token: '@公众号', aliases: ['/wechat', '/oa', '@wechat'], badgeText: '@公众号 / /wechat', kind: 'intent', intent: 'oa', desc: '优先检索微信公众号与文章抓取' },
   { id: 'cmd-mem', token: '@记忆', aliases: ['/memory', '/mem', '@memory'], badgeText: '@记忆 / /memory', kind: 'intent', intent: 'mem', desc: '检索个人 LBM 记忆与微信聊天沉淀' },
   { id: 'cmd-trip', token: '@地图', aliases: ['/travel', '/trip', '@travel'], badgeText: '@地图 / /travel', kind: 'intent', intent: 'trip', desc: '旅行规划与高德 POI / 路线查询' },
-  { id: 'cmd-files', token: '@整理', aliases: ['/files', '@files'], badgeText: '@整理 / /files', kind: 'intent', intent: 'files', desc: '本地目录浏览与安全归档整理' },
   { id: 'cmd-vision', token: '/识图', aliases: ['/vision', '/image'], badgeText: '/识图', kind: 'action', action: 'vision', desc: '选择图片走多模态识图模型' },
   { id: 'cmd-note', token: '/便签', aliases: ['/note', '/贴便签'], badgeText: '/便签', kind: 'action', action: 'note', desc: '新建一条桌面便签' },
   { id: 'cmd-settings', token: '/设置', aliases: ['/settings', '/config'], badgeText: '/设置', kind: 'action', action: 'settings', desc: '打开工作台设置抽屉' },
@@ -39,6 +38,7 @@ export interface ComposerBarProps {
   onAppendClipboardImages: (images: AttachedImage[]) => void;
   onRemoveImage: (id: string) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
+  onSwitchModel: (baseURL: string, model: string) => Promise<void>;
   onOpenWechat: () => void;
   onCreateNote: () => void | Promise<void>;
   onSubmit: () => void | Promise<void>;
@@ -71,6 +71,7 @@ export function ComposerBar({
   onAppendClipboardImages,
   onRemoveImage,
   onOpenSettings,
+  onSwitchModel,
   onOpenWechat,
   onCreateNote,
   onSubmit,
@@ -78,10 +79,70 @@ export function ComposerBar({
 }: ComposerBarProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const modelMenuRef = useRef<HTMLDivElement>(null);
 
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdToken, setCmdToken] = useState('');
   const [cmdIndex, setCmdIndex] = useState(0);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [switchingModelKey, setSwitchingModelKey] = useState<string | null>(null);
+
+  const modelOptions = useMemo(() => {
+    const out: Array<{ key: string; providerName: string; baseURL: string; model: string; vision?: boolean; isFallback?: boolean }> = [];
+    const seen = new Set<string>();
+    for (const p of status?.llmProviders ?? []) {
+      const base = (p.baseURL || '').trim().replace(/\/+$/, '');
+      const add = (m: string, isFallback?: boolean) => {
+        const cleanM = (m || '').trim();
+        if (!cleanM) return;
+        const k = `${base}#${cleanM}`;
+        if (seen.has(k)) return;
+        seen.add(k);
+        out.push({
+          key: k,
+          providerName: p.name || cleanM,
+          baseURL: p.baseURL,
+          model: cleanM,
+          vision: p.vision,
+          isFallback,
+        });
+      };
+      add(p.model, false);
+      for (const fb of p.fallbacks ?? []) {
+        add(fb, true);
+      }
+    }
+    return out;
+  }, [status?.llmProviders]);
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModelMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [modelMenuOpen]);
+
+  const handlePickModel = async (opt: (typeof modelOptions)[number]) => {
+    if (switchingModelKey) return;
+    setSwitchingModelKey(opt.key);
+    try {
+      await onSwitchModel(opt.baseURL, opt.model);
+      setModelMenuOpen(false);
+    } finally {
+      setSwitchingModelKey(null);
+    }
+  };
 
   const filteredCmds = useMemo(() => (cmdOpen ? filterCommands(cmdToken) : []), [cmdOpen, cmdToken]);
 
@@ -389,15 +450,108 @@ export function ComposerBar({
             </div>
 
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onOpenSettings('models')}
-                className="inline-flex items-center gap-1 h-[26px] px-2.5 rounded-[8px] bg-[#f6f1e7] hover:bg-[#fff3e6] text-[#6f685c] hover:text-[#d97630] text-[11.5px] font-medium max-w-[170px] transition-colors cursor-pointer"
-                title={`点击切换模型：${modelLabel}`}
-              >
-                <span className="truncate">{modelLabel}</span>
-                <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
-              </button>
+              <div ref={modelMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setModelMenuOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 h-[26px] px-2.5 rounded-[8px] text-[11.5px] font-medium max-w-[180px] transition-colors cursor-pointer ${
+                    modelMenuOpen
+                      ? 'bg-[#fff3e6] text-[#d97630] ring-1 ring-[#f2d0b1]'
+                      : 'bg-[#f6f1e7] hover:bg-[#fff3e6] text-[#6f685c] hover:text-[#d97630]'
+                  }`}
+                  title={`点击下拉切换模型：${modelLabel}`}
+                  aria-expanded={modelMenuOpen}
+                  aria-haspopup="listbox"
+                >
+                  {switchingModelKey ? (
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0 text-[#d97630]" />
+                  ) : null}
+                  <span className="truncate">{modelLabel}</span>
+                  <ChevronDown
+                    className={`w-3 h-3 shrink-0 opacity-70 transition-transform ${
+                      modelMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {modelMenuOpen && (
+                  <div
+                    role="listbox"
+                    aria-label="快速切换当前模型"
+                    className="absolute bottom-full right-0 mb-2 w-[272px] rounded-[14px] border border-[#e5dfd5] bg-white shadow-[0_14px_34px_rgba(48,44,37,0.14)] p-1.5 z-40"
+                  >
+                    <div className="px-2.5 py-1 text-[10.5px] font-semibold text-[#969081] flex items-center justify-between">
+                      <span>一键切换当前主力模型</span>
+                      <span className="font-mono tnum">{modelOptions.length} 个可用</span>
+                    </div>
+
+                    <div className="max-h-[240px] overflow-y-auto space-y-0.5 py-0.5">
+                      {modelOptions.length === 0 ? (
+                        <div className="px-2.5 py-3 text-[11.5px] text-[#969081] text-center">
+                          暂未配置模型，请点下方添加
+                        </div>
+                      ) : (
+                        modelOptions.map((opt) => {
+                          const activeBase = (status?.llmBaseURL || '').trim().replace(/\/+$/, '');
+                          const optBase = (opt.baseURL || '').trim().replace(/\/+$/, '');
+                          const isActive = optBase === activeBase && opt.model === status?.llmModel;
+                          const isSwitching = switchingModelKey === opt.key;
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              role="option"
+                              aria-selected={isActive}
+                              disabled={Boolean(switchingModelKey)}
+                              onClick={() => void handlePickModel(opt)}
+                              className={`w-full text-left px-2.5 py-2 rounded-[10px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                isActive
+                                  ? 'bg-[#fff3e6] text-[#d97630]'
+                                  : 'text-[#302c25] hover:bg-[#fffaf6]'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[12.5px] font-semibold truncate">{opt.model}</span>
+                                  {opt.vision && (
+                                    <span className="inline-flex items-center gap-0.5 text-[9.5px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 shrink-0">
+                                      <Eye className="w-2.5 h-2.5" />
+                                      识图
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10.5px] text-[#8c8578] truncate">
+                                  {opt.providerName}
+                                  {opt.isFallback ? ' · 备用模型' : ''}
+                                </div>
+                              </div>
+                              {isSwitching ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97630] shrink-0" />
+                              ) : isActive ? (
+                                <Check className="w-3.5 h-3.5 text-[#d97630] shrink-0" />
+                              ) : null}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <div className="border-t border-[#f1ecdf] mt-1 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModelMenuOpen(false);
+                          onOpenSettings('models');
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-[9px] text-left text-[11.5px] text-[#6f685c] hover:text-[#302c25] hover:bg-[#fffaf6] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Settings2 className="w-3.5 h-3.5" />
+                        <span>管理模型与密钥…</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {asking ? (
                 <button

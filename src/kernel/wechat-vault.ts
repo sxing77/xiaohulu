@@ -267,11 +267,9 @@ export class WechatVaultService {
 
   async getStatus(opts?: { force?: boolean }): Promise<WechatBridgeStatus> {
     const now = Date.now();
-    // 命中缓存（且未要求强制刷新）→ 直接返回，省掉 ~500ms 的子进程开销
     if (!opts?.force && this.statusCache && now - this.statusCache.at < WechatVaultService.STATUS_TTL_MS) {
       return this.statusCache.value;
     }
-    // 已有请求在飞 → 复用同一个 Promise，避免前端并发触发多次 Python 进程
     if (this.statusInflight) return this.statusInflight;
 
     this.statusInflight = (async (): Promise<WechatBridgeStatus> => {
@@ -279,8 +277,42 @@ export class WechatVaultService {
       if (!dir) {
         return { installed: false, bridgeDir: '' };
       }
-      // --fast：跳过 bridge.py 内部的 `lbm brief` 子进程探测，把单次 status 从
-      // ~500ms 压到 ~370ms（Python 启动 + 导入依赖是硬开销，无法再省）。
+
+      // 极速直读（< 3ms，零 Python 进程开销）：直接读 bridge 目录的 config.json / state.json / 今日事件计数
+      try {
+        const [cfgRaw, stateRaw, todayEvs] = await Promise.all([
+          fs.readFile(path.join(dir, 'config.json'), 'utf8').catch(() => ''),
+          fs.readFile(path.join(dir, 'state.json'), 'utf8').catch(() => ''),
+          this.getEvents(),
+        ]);
+        const config = cfgRaw ? (JSON.parse(cfgRaw) as WechatBridgeConfig) : undefined;
+        const state = stateRaw
+          ? (JSON.parse(stateRaw) as {
+              lastSyncAt?: string | null;
+              totalSynced?: number;
+              totalImagesArchived?: number;
+            })
+          : {};
+        const vaultCliExists =
+          existsSync(path.join(dir, 'vendor', 'yichen-skills', 'yichen-wechat-local-vault', 'scripts', 'vault_cli.py')) ||
+          existsSync(path.join(dir, 'yichen-skills', 'yichen-wechat-vault', 'scripts', 'vault_cli.py'));
+        if (config) {
+          return {
+            installed: true,
+            bridgeDir: dir,
+            vaultCliReady: vaultCliExists,
+            lbmReady: true,
+            lastSyncAt: state.lastSyncAt ?? null,
+            totalSynced: state.totalSynced ?? 0,
+            totalImagesArchived: state.totalImagesArchived ?? 0,
+            todayEventsCount: todayEvs.items.length,
+            config,
+          };
+        }
+      } catch {
+        /* fallback to python bridge status if config.json hasn't been initialized yet */
+      }
+
       const res = await this.runBridge(['status', '--json', '--fast'], 15_000);
       if (!res.ok) {
         return { installed: true, bridgeDir: dir, error: res.stderr.trim() };

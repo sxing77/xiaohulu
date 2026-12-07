@@ -532,6 +532,10 @@ export function WorkbenchView() {
                   onAppendClipboardImages={appendClipboardImages}
                   onRemoveImage={removeAttachedImage}
                   onOpenSettings={openSettings}
+                  onSwitchModel={async (baseURL, model) => {
+                    const res = await api.switchActiveModel(baseURL, model);
+                    if (res.ok && res.status) setStatus(res.status);
+                  }}
                   onOpenWechat={() => setScene('wechat')}
                   onCreateNote={createDesktopNote}
                   onSubmit={handleAsk}

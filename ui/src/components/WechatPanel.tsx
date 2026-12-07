@@ -16,6 +16,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { RichResultView } from './RichResultView';
+import { markdownToPlainOneLine, stripDuplicateArticleHeader } from '../lib/markdown';
 import {
   api,
   tauriInvoke,
@@ -57,9 +58,11 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
   const [searching, setSearching] = useState(false);
   const [fetchingUrl, setFetchingUrl] = useState<string | null>(null);
   const [searchHits, setSearchHits] = useState<WechatSearchHit[]>([]);
+  const [searchHitsCollapsed, setSearchHitsCollapsed] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [filterText, setFilterText] = useState('');
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [reformattingId, setReformattingId] = useState<string | null>(null);
 
   // ── Sub-tab 2: Local WeChat Vault & Daily Report ────────────
   const [vault, setVault] = useState<WechatVaultStatusResponse | null>(null);
@@ -162,6 +165,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
     try {
       const res = await api.searchWechat(q);
       setSearchHits(res.hits);
+      setSearchHitsCollapsed(false);
       if (res.note) setStatusMsg(res.note);
       else setStatusMsg(`通过 ${res.engine} 找到 ${res.hits.length} 篇相关文章，点击右侧按钮即可抓全文入库`);
     } catch (err) {
@@ -181,6 +185,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
       setArticles(res.items);
       onCountChange?.(res.items.length);
       setSelected(res.article);
+      setSearchHitsCollapsed(true);
       if (!targetUrl) setInput('');
       setStatusMsg(`已永久抓取入库：《${res.article.title}》（${res.article.account}）`);
     } catch (err) {
@@ -201,6 +206,26 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
       setStatusMsg(res.ok ? '已仅同步 30 秒摘要进 LBM（完整正文保留在本地，不撑爆记忆库）' : `同步失败：${res.output}`);
     } finally {
       setSyncingId(null);
+    }
+  };
+
+  const handleReformatArticle = async (id: string) => {
+    if (reformattingId) return;
+    setReformattingId(id);
+    setStatusMsg('正在按规范 Markdown 无损重排公众号正文（不改写原文）…');
+    try {
+      const res = await api.reformatWechatArticle(id);
+      if (res.ok && res.article) {
+        setSelected(res.article);
+        setArticles(res.items);
+        setStatusMsg(res.changed ? '正文 Markdown 已完成结构化重排' : '当前文章排版已较规范，无需改动');
+      } else {
+        setStatusMsg(res.error || '重排未完成，请确认已配置 AI 模型');
+      }
+    } catch (err) {
+      setStatusMsg(`重排失败：${(err as Error).message}`);
+    } finally {
+      setReformattingId(null);
     }
   };
 
@@ -568,45 +593,64 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
           )}
 
           {searchHits.length > 0 && (
-            <div className="rounded-xl border border-[#eee8dc] bg-white p-3 space-y-2 max-h-[175px] overflow-y-auto shrink-0 shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
+            <div className="rounded-xl border border-[#eee8dc] bg-white px-3 py-2 space-y-2 max-h-[185px] overflow-y-auto shrink-0 shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
               <div className="flex items-center justify-between text-[11px] font-bold text-[#6f685c]">
-                <span>搜索结果（{searchHits.length} 篇）</span>
                 <button
                   type="button"
-                  onClick={() => setSearchHits([])}
+                  onClick={() => setSearchHitsCollapsed((v) => !v)}
+                  className="inline-flex items-center gap-1.5 hover:text-[#302c25] cursor-pointer"
+                >
+                  <span>搜索结果（{searchHits.length} 篇）</span>
+                  <span className="text-[10.5px] font-normal text-[#d97630]">
+                    {searchHitsCollapsed ? '展开 ▾' : '收起 ▴'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchHits([]);
+                    setSearchHitsCollapsed(false);
+                  }}
                   className="text-[#969081] hover:text-[#302c25] cursor-pointer"
                 >
                   清空结果
                 </button>
               </div>
-              <div className="space-y-1.5">
-                {searchHits.map((h, i) => (
-                  <div
-                    key={`${h.url}-${i}`}
-                    className="rounded-xl bg-[#fffaf6] border border-[#eee8dc] px-3 py-2 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#302c25] truncate">{h.title}</div>
-                      {h.snippet && <div className="text-[11px] text-[#6f685c] truncate mt-0.5">{h.snippet}</div>}
-                    </div>
-                    {h.url && (
-                      <button
-                        type="button"
-                        disabled={fetchingUrl === h.url}
-                        onClick={() => void handleFetch(h.url)}
-                        className="px-2.5 py-1 rounded-lg bg-[#fff3e6] hover:bg-[#ffe8cf] border border-[#f2d0b1] text-[#d97630] text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+              {!searchHitsCollapsed && (
+                <div className="space-y-1.5">
+                  {searchHits.map((h, i) => {
+                    const cleanSnippet = h.snippet ? markdownToPlainOneLine(h.snippet, 120) : '';
+                    return (
+                      <div
+                        key={`${h.url}-${i}`}
+                        className="rounded-xl bg-[#fffaf6] border border-[#eee8dc] px-3 py-2 flex items-center justify-between gap-3"
                       >
-                        {fetchingUrl === h.url ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Download className="w-3 h-3" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[#302c25] truncate">{h.title}</div>
+                          {cleanSnippet && (
+                            <div className="text-[11px] text-[#6f685c] truncate mt-0.5">{cleanSnippet}</div>
+                          )}
+                        </div>
+                        {h.url && (
+                          <button
+                            type="button"
+                            disabled={fetchingUrl === h.url}
+                            onClick={() => void handleFetch(h.url)}
+                            className="px-2.5 py-1 rounded-lg bg-[#fff3e6] hover:bg-[#ffe8cf] border border-[#f2d0b1] text-[#d97630] text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            {fetchingUrl === h.url ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Download className="w-3 h-3" />
+                            )}
+                            抓全文
+                          </button>
                         )}
-                        抓全文
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -678,6 +722,20 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
+                        disabled={reformattingId === selected.id}
+                        onClick={() => void handleReformatArticle(selected.id)}
+                        className="px-2.5 py-1 rounded-lg bg-[#fffaf6] hover:bg-[#f6f1e7] border border-[#eee8dc] text-[#302c25] text-[11px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                        title="用 AI 无损重排标题、列表与段落层级（不删改原文）"
+                      >
+                        {reformattingId === selected.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-[#ff9955]" />
+                        ) : (
+                          <Sparkles className="w-3 h-3 text-[#ff9955]" />
+                        )}
+                        重排排版
+                      </button>
+                      <button
+                        type="button"
                         disabled={syncingId === selected.id}
                         onClick={() => void handleSyncLbm(selected.id)}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
@@ -729,12 +787,14 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
 
                   <div className="flex-1 overflow-y-auto space-y-3 pr-1 select-text min-w-0">
                     {selected.digest && (
-                      <div className="rounded-xl bg-[#fffaf2] border-l-[3px] border-[#ff9955] px-3.5 py-2.5 text-[12px] text-[#6f685c] whitespace-pre-wrap leading-relaxed">
-                        <div className="font-bold text-[#d97630] mb-1">AI 30 秒速读要点（仅此摘要同步 LBM）</div>
-                        {selected.digest}
+                      <div className="rounded-xl bg-[#fffaf2] border-l-[3px] border-[#ff9955] px-3.5 py-2.5">
+                        <div className="text-[11.5px] font-bold text-[#d97630] mb-1">
+                          AI 30 秒速读要点（仅此摘要同步 LBM）
+                        </div>
+                        <RichResultView answer={selected.digest} />
                       </div>
                     )}
-                    <RichResultView answer={selected.markdown} />
+                    <RichResultView answer={stripDuplicateArticleHeader(selected.markdown, selected.title)} />
                   </div>
                 </div>
               )}

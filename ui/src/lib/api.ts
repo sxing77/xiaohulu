@@ -506,6 +506,7 @@ export interface StatusResponse {
   llmModel: string | null;
   llmBaseURL: string | null;
   llmLabel?: string | null;
+  llmProviders?: Array<{ name: string; baseURL: string; model: string; fallbacks?: string[]; vision?: boolean }>;
   visionSupported?: boolean;
   visionModel?: string | null;
   capabilities: Array<{ id: string; name: string; description: string }>;
@@ -699,6 +700,11 @@ export const api = {
     req<{ ok: boolean }>('/api/config', {
       method: 'POST',
       body: JSON.stringify({ providers }),
+    }),
+  switchActiveModel: (baseURL: string, model: string) =>
+    req<{ ok: boolean; status: StatusResponse }>('/api/config/active-model', {
+      method: 'POST',
+      body: JSON.stringify({ baseURL, model }),
     }),
   testProvider: (payload: {
     baseURL: string;
@@ -928,6 +934,11 @@ export const api = {
   syncWechatToLbm: (id: string) =>
     req<{ ok: boolean; output: string; items: WechatArticleMeta[] }>(
       `/api/wechat/articles/${encodeURIComponent(id)}/sync-lbm`,
+      { method: 'POST' },
+    ),
+  reformatWechatArticle: (id: string) =>
+    req<{ ok: boolean; changed: boolean; article?: WechatArticleFull; items: WechatArticleMeta[]; error?: string }>(
+      `/api/wechat/articles/${encodeURIComponent(id)}/reformat`,
       { method: 'POST' },
     ),
   // WeChat Local Vault & Daily Report

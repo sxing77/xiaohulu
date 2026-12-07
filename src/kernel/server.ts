@@ -165,7 +165,7 @@ async function buildDshSearchView() {
 
 const PORT = Number(process.env.XIAOHULU_PORT || 17865);
 const HOST = '127.0.0.1';
-const KERNEL_VERSION = '2.8.0';
+const KERNEL_VERSION = '2.8.2';
 const MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MB max (covers up to 4 compressed screenshots safely)
 
 class HttpError extends Error {
@@ -747,11 +747,37 @@ async function main() {
         const nextCfg: XiaohuluConfig = {
           version: 2,
           providers: merged,
+          harness: oldCfg.harness,
           updatedAt: Date.now(),
         };
         await saveConfig(nextCfg, homeDir);
         const status = await kernel.reloadLLM();
         return sendJson(res, 200, { ok: true, status });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/config/active-model') {
+        const body = await readBody<{ baseURL?: string; model?: string; providerIndex?: number }>(req);
+        try {
+          const st = await kernel.switchActiveModel(body);
+          const lbm = await lbmStatus();
+          return sendJson(res, 200, {
+            ok: true,
+            status: {
+              ...st,
+              mcpServers: mcpBridge.listServers(),
+              lbm,
+              harness: kernel.harness.getConfig(),
+              notesCount: notesStore.list().length,
+              skillsCount: kernel.skills.list().filter((s) => s.enabled).length,
+              wechatCount: wechatStore.list().length,
+              tripsCount: travelStore.list().length,
+              todayDigestsCount: (await dailyDigestStore.listToday()).items.length,
+              profileLevel: kernel.profile.get().level,
+            },
+          });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: (err as Error).message });
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/config/test') {
@@ -1309,6 +1335,14 @@ async function main() {
           results,
           items: wechatStore.list(),
         });
+      }
+
+      const wxReformatMatch = pathname.match(/^\/api\/wechat\/articles\/([^/]+)\/reformat$/);
+      if (wxReformatMatch && req.method === 'POST') {
+        const id = decodeURIComponent(wxReformatMatch[1]!);
+        const r = await wechatStore.reformat(id, kernel.llmClient);
+        const article = r.ok ? await wechatStore.get(id) : null;
+        return sendJson(res, 200, { ...r, article: article ?? undefined, items: wechatStore.list() });
       }
 
       const wxSyncMatch = pathname.match(/^\/api\/wechat\/articles\/([^/]+)\/sync-lbm$/);

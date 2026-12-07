@@ -77,7 +77,7 @@ export interface KernelStatus {
   /** 人类可读的标识，如「DeepSeek 官方 · deepseek-chat」 */
   llmLabel?: string | null;
   /** 已配置的供应商（按尝试顺序） */
-  llmProviders?: Array<{ name: string; baseURL: string; model: string; vision?: boolean }>;
+  llmProviders?: Array<{ name: string; baseURL: string; model: string; fallbacks?: string[]; vision?: boolean }>;
   /** 当前供应商列表中是否有支持多模态识图的模型 */
   visionSupported?: boolean;
   /** 将用于识图的模型名称 */
@@ -334,6 +334,7 @@ export class Kernel {
         name: p.name,
         baseURL: p.baseURL,
         model: p.model,
+        fallbacks: p.fallbacks,
         vision: inferVisionSupport(p.model, p.vision),
       })),
       visionSupported: Boolean(visionEntry),
@@ -373,6 +374,51 @@ export class Kernel {
    */
   setHotkeyStatus(h: HotkeyStatus): void {
     this.hotkeys = h;
+  }
+
+  /** 快捷切换当前主力模型（无需打开设置或手动拖拽排序，保留所有 API Key 与备用列表）。 */
+  async switchActiveModel(target: { baseURL?: string; model?: string; providerIndex?: number }): Promise<KernelStatus> {
+    const cfg = await loadConfig(this.homeDir);
+    if (!cfg.providers.length) {
+      throw new Error('尚未配置任何 AI 模型供应商');
+    }
+    const norm = (u?: string) => (u ?? '').trim().replace(/\/+$/, '');
+    const wantBase = norm(target.baseURL);
+    const wantModel = (target.model ?? '').trim();
+
+    let idx = typeof target.providerIndex === 'number' ? target.providerIndex : -1;
+    if (idx < 0 || idx >= cfg.providers.length) {
+      // Exact match on baseURL + primary model first
+      idx = cfg.providers.findIndex((p) => norm(p.baseURL) === wantBase && (!wantModel || p.model === wantModel));
+    }
+    if (idx < 0 && wantBase) {
+      // Match provider where wantModel is in fallbacks (or same baseURL)
+      idx = cfg.providers.findIndex(
+        (p) => norm(p.baseURL) === wantBase && (p.fallbacks ?? []).includes(wantModel),
+      );
+      if (idx < 0) {
+        idx = cfg.providers.findIndex((p) => norm(p.baseURL) === wantBase);
+      }
+    }
+    if (idx < 0 && wantModel) {
+      idx = cfg.providers.findIndex((p) => p.model === wantModel || (p.fallbacks ?? []).includes(wantModel));
+    }
+    if (idx < 0) {
+      throw new Error(`未找到目标模型：${wantModel || wantBase}`);
+    }
+
+    const picked = { ...cfg.providers[idx]! };
+    if (wantModel && picked.model !== wantModel) {
+      const prevPrimary = picked.model;
+      const prevFallbacks = (picked.fallbacks ?? []).filter((m) => m && m !== wantModel && m !== prevPrimary);
+      picked.model = wantModel;
+      picked.fallbacks = prevPrimary ? [prevPrimary, ...prevFallbacks] : prevFallbacks;
+    }
+
+    const nextProviders = [picked, ...cfg.providers.filter((_, i) => i !== idx)];
+    cfg.providers = nextProviders;
+    await saveConfig(cfg, this.homeDir);
+    return this.reloadLLM();
   }
 
   /** 重新加载配置并重建 LLM（改完 config.json 后可调用）。 */

@@ -1,4 +1,5 @@
 import type { AskIntent, KernelResponse } from '../../lib/api';
+import { markdownToPlainOneLine } from '../../lib/markdown';
 
 export type Scene = 'ask' | 'wechat' | 'files' | 'travel';
 
@@ -67,18 +68,5 @@ export function nowHHMM(): string {
 }
 
 export function makeOneLineSummary(answer: string, fallbackQuestion: string): string {
-  const first = answer
-    .split(/\r?\n/)
-    .map((l) =>
-      l
-        .replace(/^#+\s*/, '')
-        .replace(/^[-*>•]\s*/, '')
-        .replace(/\*\*([^*]+)\*\*/g, '$1')
-        .replace(/`([^`]+)`/g, '$1')
-        .trim(),
-    )
-    .find((l) => l.length >= 6 && !l.startsWith('|'));
-  const raw = first || fallbackQuestion;
-  const sent = raw.split(/[。！？]/)[0]?.trim() || raw;
-  return sent.length > 52 ? `${sent.slice(0, 50)}…` : sent;
+  return markdownToPlainOneLine(answer, 52) || fallbackQuestion;
 }

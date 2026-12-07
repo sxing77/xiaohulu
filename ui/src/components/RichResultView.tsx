@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
-import { AlertTriangle, ExternalLink } from 'lucide-react';
+import { AlertTriangle, Check, Copy, ExternalLink } from 'lucide-react';
 import { api } from '../lib/api';
+import { normalizeMarkdownForRender } from '../lib/markdown';
 
 interface WeatherWarning {
   title: string;
@@ -306,71 +307,182 @@ function extractText(node: unknown): string {
   return '';
 }
 
+/** Safe WeChat/Web image renderer (`no-referrer` bypasses mmbiz.qpic.cn hotlink 403). */
+function SafeMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
+  const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  if (!src || src.startsWith('data:image/svg+xml')) return null;
+  if (failed) {
+    return alt ? (
+      <span className="inline-block my-1 px-2 py-0.5 rounded bg-[#f6f1e7] text-[11px] text-[#8c8578]">
+        [图片：{alt}]
+      </span>
+    ) : null;
+  }
+  return (
+    <span className={loaded ? 'block my-2.5' : 'block my-1'}>
+      <img
+        src={src}
+        alt={alt || ''}
+        referrerPolicy="no-referrer"
+        onLoad={(e) => {
+          // Auto-hide 1px/tracking pixel spacers common in WeChat OA articles
+          if (e.currentTarget.naturalWidth <= 4 && e.currentTarget.naturalHeight <= 4) {
+            setFailed(true);
+            return;
+          }
+          setLoaded(true);
+        }}
+        onError={() => setFailed(true)}
+        onClick={() => void api.openExternal(src)}
+        className={
+          loaded
+            ? 'max-w-full max-h-[420px] object-contain rounded-xl border border-[#eee8dc] bg-[#fffaf6] cursor-pointer hover:opacity-95 transition-opacity'
+            : 'max-w-full max-h-[420px] object-contain opacity-0'
+        }
+      />
+      {loaded && alt && alt.trim() && alt.trim().length <= 60 && (
+        <span className="block text-[11px] text-[#969081] mt-1">{alt}</span>
+      )}
+    </span>
+  );
+}
+
+/** Fenced code block wrapper with language badge + 1-click Copy button. */
+function MarkdownCodeBlock({ children }: { children?: React.ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const rawText = extractText(children).replace(/\n$/, '');
+  let lang = '';
+  if (children && typeof children === 'object' && 'props' in (children as unknown as Record<string, unknown>)) {
+    const cls = String((children as unknown as { props?: { className?: string } }).props?.className || '');
+    const m = cls.match(/language-([a-zA-Z0-9_+-]+)/);
+    if (m?.[1]) lang = m[1];
+  }
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(rawText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  return (
+    <div className="my-2.5 max-w-full rounded-xl border border-[#e8e3d8] bg-[#faf6ee] overflow-hidden">
+      <div className="flex items-center justify-between px-3 py-1 bg-[#f3ede2] border-b border-[#e8e3d8] text-[10.5px] text-[#8c8578]">
+        <span className="font-mono uppercase tracking-wider">{lang || 'code'}</span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="inline-flex items-center gap-1 hover:text-[#302c25] cursor-pointer transition-colors"
+        >
+          {copied ? <Check className="w-3 h-3 text-[#2f7d46]" /> : <Copy className="w-3 h-3" />}
+          <span>{copied ? '已复制' : '复制'}</span>
+        </button>
+      </div>
+      <pre className="p-3 overflow-x-auto font-mono text-[11.5px] leading-[1.6] text-[#302c25]">
+        {children}
+      </pre>
+    </div>
+  );
+}
+
 function MarkdownProse({ content, compact }: { content: string; compact?: boolean }) {
+  const normalized = useMemo(() => normalizeMarkdownForRender(content), [content]);
+
   return (
     <div
       className={
         compact
           ? 'min-w-0 max-w-full text-[12px] leading-[1.68] text-[#6f685c]'
-          : 'min-w-0 max-w-full text-[13px] leading-[1.72] text-[#302c25]'
+          : 'min-w-0 max-w-full text-[13.5px] leading-[1.75] text-[#302c25]'
       }
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkBreaks]}
         components={{
           h1: ({ children }) => (
-            <h1 className="text-[14.5px] font-bold text-[#302c25] mt-3 mb-1.5 first:mt-0 break-words">{children}</h1>
+            <h1 className="text-[15.5px] font-bold text-[#302c25] mt-3.5 mb-2 first:mt-0 break-words">{children}</h1>
           ),
           h2: ({ children }) => (
-            <h2 className="text-[13.5px] font-bold text-[#302c25] mt-3 mb-1.5 first:mt-0 flex items-center gap-1.5 break-words">
+            <h2 className="text-[14px] font-bold text-[#302c25] mt-3.5 mb-1.5 first:mt-0 flex items-center gap-1.5 break-words">
               <span className="w-1 h-3.5 rounded-full bg-[#ff9955] inline-block shrink-0" />
               <span className="min-w-0">{children}</span>
             </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="text-[12.5px] font-bold text-[#302c25] mt-2.5 mb-1 first:mt-0 break-words">{children}</h3>
+            <h3 className="text-[13px] font-bold text-[#302c25] mt-3 mb-1 first:mt-0 break-words">{children}</h3>
+          ),
+          h4: ({ children }) => (
+            <h4 className="text-[12.5px] font-semibold text-[#453f35] mt-2.5 mb-1 first:mt-0 break-words">{children}</h4>
+          ),
+          h5: ({ children }) => (
+            <h5 className="text-[12px] font-semibold text-[#6f685c] mt-2 mb-0.5 first:mt-0 break-words">{children}</h5>
+          ),
+          h6: ({ children }) => (
+            <h6 className="text-[11.5px] font-semibold text-[#8c8578] mt-2 mb-0.5 first:mt-0 break-words">{children}</h6>
           ),
           p: ({ children }) => {
-            // 公众号正文常有大量「单行短段落」（编号、卡片标题），
-            // 按默认 mb-2 渲染会变成一串间距很大的碎片。
-            // 这里对纯文本提取后判断：短行用紧凑间距，正常段落用常规间距。
-            const text = extractText(children);
-            const isShort = text.length > 0 && text.length <= 22;
+            const text = extractText(children).trim();
+            const isShort = text.length > 0 && text.length <= 24;
             return (
-              <p className={`break-words ${isShort ? 'mb-0.5 leading-[1.6]' : 'mb-2 last:mb-0'}`}>
+              <p className={`break-words ${isShort ? 'mb-1 leading-[1.65]' : 'mb-2.5 last:mb-0'}`}>
                 {children}
               </p>
             );
           },
           strong: ({ children }) => <strong className="font-semibold text-[#302c25]">{children}</strong>,
           em: ({ children }) => <em className="italic text-[#6f685c]">{children}</em>,
+          del: ({ children }) => <del className="line-through text-[#969081]">{children}</del>,
           ul: ({ children }) => (
-            <ul className="list-disc pl-4 mb-2 last:mb-0 space-y-1 marker:text-[#ff9955]">{children}</ul>
+            <ul className="list-disc pl-4.5 mb-2.5 last:mb-0 space-y-1 marker:text-[#ff9955]">{children}</ul>
           ),
           ol: ({ children }) => (
-            <ol className="list-decimal pl-4 mb-2 last:mb-0 space-y-1 marker:text-[#ff9955] marker:font-semibold">
+            <ol className="list-decimal pl-4.5 mb-2.5 last:mb-0 space-y-1 marker:text-[#ff9955] marker:font-semibold">
               {children}
             </ol>
           ),
-          li: ({ children }) => <li className="leading-[1.65] pl-0.5 break-words">{children}</li>,
+          li: ({ children }) => <li className="leading-[1.68] pl-0.5 break-words">{children}</li>,
+          input: ({ checked, type }) =>
+            type === 'checkbox' ? (
+              <input
+                type="checkbox"
+                checked={Boolean(checked)}
+                readOnly
+                className="mr-1.5 align-middle accent-[#ff9955] pointer-events-none"
+              />
+            ) : null,
           blockquote: ({ children }) => (
-            <blockquote className="my-2 px-3 py-2 rounded-r-xl bg-[#fffaf2] border-l-[3px] border-[#ff9955] text-[#6f685c] text-[12.5px] break-words">
+            <blockquote className="my-2.5 px-3.5 py-2 rounded-r-xl bg-[#fffaf2] border-l-[3px] border-[#ff9955] text-[#6f685c] text-[12.5px] leading-[1.65] break-words">
               {children}
             </blockquote>
           ),
-          hr: () => <hr className="my-2.5 border-[#eee8dc]" />,
+          hr: () => <hr className="my-3 border-[#eee8dc]" />,
           table: ({ children }) => (
-            <div className="my-2.5 max-w-full overflow-x-auto rounded-xl border border-[#eee8dc]">
+            <div className="my-2.5 max-w-full overflow-x-auto rounded-xl border border-[#e8e3d8] bg-white">
               <table className="w-full text-[12px] border-collapse text-left">{children}</table>
             </div>
           ),
-          thead: ({ children }) => <thead className="bg-[#f4f6f9] text-[#302c25] font-semibold">{children}</thead>,
+          thead: ({ children }) => <thead className="bg-[#faf6ee] text-[#302c25] font-semibold">{children}</thead>,
           th: ({ children }) => (
-            <th className="px-2.5 py-1.5 border-b border-[#eee8dc] whitespace-nowrap">{children}</th>
+            <th className="px-2.5 py-1.5 border-b border-[#e8e3d8] whitespace-nowrap">{children}</th>
           ),
-          td: ({ children }) => (
-            <td className="px-2.5 py-1.5 border-b border-[#eee8dc] align-top break-words">{children}</td>
-          ),
+          td: ({ children }) => {
+            const text = extractText(children).trim();
+            const shortKey = text.length > 0 && text.length <= 10;
+            return (
+              <td
+                className={`px-2.5 py-1.5 border-b border-[#f1ecdf] align-top ${
+                  shortKey ? 'first:whitespace-nowrap first:font-medium first:text-[#302c25] break-words' : 'break-words'
+                }`}
+              >
+                {children}
+              </td>
+            );
+          },
+          img: ({ src, alt }) => <SafeMarkdownImage src={src} alt={alt} />,
           code: ({ className, children }) => {
             const isBlock = Boolean(className);
             if (isBlock) {
@@ -381,16 +493,12 @@ function MarkdownProse({ content, compact }: { content: string; compact?: boolea
               );
             }
             return (
-              <code className="px-1.5 py-0.5 rounded bg-[#f1f3f7] text-[#d97630] font-mono text-[11.5px] break-words [pre_&]:bg-transparent [pre_&]:p-0 [pre_&]:text-[#302c25] [pre_&]:rounded-none [pre_&]:whitespace-pre">
+              <code className="px-1.5 py-0.5 rounded bg-[#f4efe6] text-[#d97630] font-mono text-[11.5px] break-words [pre_&]:bg-transparent [pre_&]:p-0 [pre_&]:text-[#302c25] [pre_&]:rounded-none [pre_&]:whitespace-pre">
                 {children}
               </code>
             );
           },
-          pre: ({ children }) => (
-            <pre className="my-2 max-w-full overflow-x-auto rounded-xl bg-[#f1f3f7] border border-[#eee8dc] p-2.5 font-mono text-[11.5px] text-[#302c25]">
-              {children}
-            </pre>
-          ),
+          pre: ({ children }) => <MarkdownCodeBlock>{children}</MarkdownCodeBlock>,
           a: ({ href, children }) => (
             <a
               href={href}
@@ -406,7 +514,7 @@ function MarkdownProse({ content, compact }: { content: string; compact?: boolea
           ),
         }}
       >
-        {content}
+        {normalized}
       </ReactMarkdown>
     </div>
   );

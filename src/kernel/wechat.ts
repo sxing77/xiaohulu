@@ -200,7 +200,19 @@ async function restructureMarkdownWithLLM(
  * 2. 压缩连续空行，去掉行首多余空格。
  */
 function normalizeWechatMarkdown(md: string): string {
-  const raw = (md || '').replace(/\r\n/g, '\n');
+  const raw = (md || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&ldquo;/gi, '“')
+    .replace(/&rdquo;/gi, '”')
+    .replace(/!\[[^\]]*\]\(data:image\/svg\+xml[^)]*\)/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n');
   const lines = raw.split('\n');
   const out: string[] = [];
 
@@ -219,12 +231,14 @@ function normalizeWechatMarkdown(md: string): string {
   const isBareNumber = (t: string): boolean => /^[0-9０-９]{1,2}$/.test(t) || /^[①-⑳]$/.test(t);
 
   for (let i = 0; i < lines.length; i++) {
-    const t = lines[i]!.trim();
+    let t = lines[i]!.trim();
     if (!t) {
       // 连续空行只保留一个
       if (out.length > 0 && out[out.length - 1] !== '') out.push('');
       continue;
     }
+    // 统一公众号常见圆点/方块项目符号为标准 Markdown 列表
+    t = t.replace(/^[•●▪▫◆◇]\s+/, '- ').replace(/^(#{1,6})([^\s#])/, '$1 $2');
     if (isStructural(t)) {
       out.push(t);
       continue;
@@ -235,11 +249,6 @@ function normalizeWechatMarkdown(md: string): string {
     // 纯标点/符号行（如单独一个 `"` `·` `—`）：公众号排版残留，丢弃
     if (!/[\u4e00-\u9fa5A-Za-z0-9]/.test(t) && t.length <= 4) continue;
 
-    // 说明：这里**不做**跨行合并。
-    // 曾尝试把「短标签 + 后续正文」合并或用 `-` 聚成列表，实测会把
-    // 「01」「八大类 39 个方向」「🧭 这份清单怎么用」「第一步｜按能力圈筛」
-    // 这类本不相关的行硬串成列表，语义错乱，比原始碎片更糟。
-    // 保留原始段落结构，只做安全清理。
     out.push(t);
   }
 
