@@ -40,6 +40,68 @@ export interface ToolSpec {
   };
 }
 
+/**
+ * DeepSeek V4 原生工具调用标记（DSML）兜底解析。
+ *
+ * 为什么需要：当网关没有把模型的工具调用正确转成 OpenAI `tool_calls` 时，
+ * 模型会把调用意图以原生格式塞进 `content`：
+ *
+ *   <｜｜DSML｜｜ calls>
+ *   <｜｜DSML｜｜ invoke name="mcp_dsh_search_dsh_search">
+ *   <｜｜DSML｜｜ parameter name="query" string="true">今天黄金走势</｜｜DSML｜｜ parameter>
+ *   </｜｜DSML｜｜ invoke>
+ *   </｜｜DSML｜｜ calls>
+ *
+ * 典型触发场景：工具轮次用尽后不再传 tools，模型仍想调工具。
+ * 若不解析，这段标记会被当成"最终回答"直接展示给用户。
+ */
+export function parseDsmlToolCalls(input: string): { toolCalls: ToolCall[]; cleanText: string } {
+  const text = input ?? '';
+  if (!text.includes('DSML')) return { toolCalls: [], cleanText: text };
+
+  const toolCalls: ToolCall[] = [];
+  // 匹配每个 <｜｜DSML｜｜ invoke name="xxx"> ... </｜｜DSML｜｜ invoke>
+  const invokeRe = /<｜｜DSML｜｜\s*invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/｜｜DSML｜｜\s*invoke\s*>/g;
+  for (const m of text.matchAll(invokeRe)) {
+    const name = m[1]?.trim();
+    const body = m[2] ?? '';
+    if (!name) continue;
+    const args: Record<string, unknown> = {};
+    // 参数可能是自闭合或成对形式
+    const paramRe = /<｜｜DSML｜｜\s*parameter\s+name="([^"]+)"([^>]*)>([\s\S]*?)(?:<\/｜｜DSML｜｜\s*parameter\s*>|\/>)/g;
+    for (const pm of body.matchAll(paramRe)) {
+      const key = pm[1]?.trim();
+      if (!key) continue;
+      const rawValue = (pm[3] ?? '').trim();
+      // string="true" 之外的都尝试按 JSON 解析（数字/布尔/数组）
+      if (/\bstring="true"/.test(pm[2] ?? '')) {
+        args[key] = rawValue;
+      } else {
+        try {
+          args[key] = JSON.parse(rawValue);
+        } catch {
+          args[key] = rawValue;
+        }
+      }
+    }
+    toolCalls.push({
+      id: `dsml_${toolCalls.length}_${Math.random().toString(36).slice(2, 6)}`,
+      type: 'function',
+      function: { name, arguments: JSON.stringify(args) },
+    });
+  }
+
+  // 去掉所有 DSML 标记，保留可能夹在中间的普通文字
+  const cleanText = text
+    .replace(/<｜｜DSML｜｜\s*calls\s*>[\s\S]*?<\/｜｜DSML｜｜\s*calls\s*>/g, '')
+    .replace(/<｜｜DSML｜｜[\s\S]*?<\/｜｜DSML｜｜\s*(?:invoke|parameter)\s*>/g, '')
+    .replace(/<｜｜DSML｜｜[^>]*\/>/g, '')
+    .replace(/<\/?｜｜DSML｜｜[^>]*>/g, '')
+    .trim();
+
+  return { toolCalls, cleanText };
+}
+
 export interface CompleteOptions {
   temperature?: number;
   maxTokens?: number;
@@ -47,12 +109,16 @@ export interface CompleteOptions {
   tools?: ToolSpec[];
   /** 请求模型严格返回合法 JSON 对象（不兼容的本机端点会自动降级重试） */
   jsonMode?: boolean;
+  /** 更强约束：直接给出 JSON Schema（端点不支持时逐级回退到 json_object / 纯文本） */
+  jsonSchema?: { name: string; schema: Record<string, unknown> };
   /** 返回原始 message（含 tool_calls），用于工具循环 */
   raw?: boolean;
 }
 
 export interface LLMResult {
   content: string;
+  /** 推理模型的原始思考内容（部分模型把结果写在这里，供调用方兜底解析） */
+  reasoningContent?: string;
   toolCalls: ToolCall[];
   finishReason: string;
   usage?: { prompt: number; completion: number };
@@ -199,14 +265,40 @@ export class LLMClient {
     if (opts.jsonMode) {
       body.response_format = { type: 'json_object' };
     }
+    if (opts.jsonSchema) {
+      body.response_format = {
+        type: 'json_schema',
+        json_schema: { name: opts.jsonSchema.name, schema: opts.jsonSchema.schema, strict: false },
+      };
+    }
 
     let json: any;
     try {
       json = await this.post(body, opts.signal);
     } catch (err) {
-      // 部分本机或旧版兼容端点不支持 response_format，遇 400/422 自动回退纯文本重试一次
+      // 部分本机或旧版兼容端点不支持结构化输出，逐级回退：json_schema → json_object → 纯文本
       const status = (err as any)?.status;
-      if (opts.jsonMode && (status === 400 || status === 422)) {
+      const unsupported = status === 400 || status === 422 || status === 404;
+      if (opts.jsonSchema && unsupported) {
+        body.response_format = { type: 'json_object' };
+        try {
+          json = await this.post(body, opts.signal);
+        } catch (schemaErr) {
+          const s2 = (schemaErr as any)?.status;
+          if (s2 === 400 || s2 === 422) {
+            delete body.response_format;
+            try {
+              json = await this.post(body, opts.signal);
+            } catch (finalErr) {
+              (this as any).lastError = (finalErr as Error).message;
+              throw finalErr;
+            }
+          } else {
+            (this as any).lastError = (schemaErr as Error).message;
+            throw schemaErr;
+          }
+        }
+      } else if (opts.jsonMode && (status === 400 || status === 422)) {
         delete body.response_format;
         try {
           json = await this.post(body, opts.signal);
@@ -235,9 +327,22 @@ export class LLMClient {
       ? { prompt: json.usage.prompt_tokens ?? 0, completion: json.usage.completion_tokens ?? 0 }
       : undefined;
 
+    // DSML 兜底：网关漏转工具调用时，模型会把调用意图写进 content。
+    // 解析出来重新当成 toolCalls，避免这串标记被当成"最终回答"展示给用户。
+    let toolCalls: ToolCall[] = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+    let finalContent = content ?? '';
+    if (toolCalls.length === 0 && finalContent.includes('DSML')) {
+      const parsed = parseDsmlToolCalls(finalContent);
+      if (parsed.toolCalls.length > 0) {
+        toolCalls = parsed.toolCalls;
+        finalContent = parsed.cleanText;
+      }
+    }
+
     return {
-      content: content ?? '',
-      toolCalls: Array.isArray(msg.tool_calls) ? msg.tool_calls : [],
+      content: finalContent,
+      reasoningContent: typeof msg.reasoning_content === 'string' ? msg.reasoning_content : '',
+      toolCalls,
       finishReason: json?.choices?.[0]?.finish_reason ?? 'stop',
       usage,
     };
@@ -385,15 +490,27 @@ export class LLMClient {
         }
       }
 
-      const finalContent = contentAcc.trim() ? contentAcc : reasoningAcc;
+      let finalContent = contentAcc.trim() ? contentAcc : reasoningAcc;
       if (!contentAcc.trim() && reasoningAcc && onDelta) {
         onDelta(reasoningAcc);
+      }
+
+      let streamToolCalls = [...toolMap.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+      // DSML 兜底：流式累积的 content 里若出现原生工具标记，解析成 toolCalls。
+      // 注意：这部分文本已经通过 onDelta 推给前端了，调用方需在最终渲染时以
+      // 返回的 cleanText 为准（agent 会用它覆盖 finalText）。
+      if (streamToolCalls.length === 0 && finalContent.includes('DSML')) {
+        const parsed = parseDsmlToolCalls(finalContent);
+        if (parsed.toolCalls.length > 0) {
+          streamToolCalls = parsed.toolCalls;
+          finalContent = parsed.cleanText;
+        }
       }
 
       this.lastError = null;
       return {
         content: finalContent,
-        toolCalls: [...toolMap.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v),
+        toolCalls: streamToolCalls,
         finishReason,
       };
     } catch (err) {

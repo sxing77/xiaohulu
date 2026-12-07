@@ -232,6 +232,8 @@ function locateBundledDshSearch(): string | null {
     path.resolve(__dirname, '..', 'mcp', 'dsh-search.mjs'),
     path.resolve(process.cwd(), 'dist', 'mcp', 'dsh-search.mjs'),
     // Fallback: sibling dev repository if running unbundled via tsx
+    'D:\\project\\testProject\\dsh-search\\mcp\\server.mjs',
+    'D:\\giteeWorkspace\\dsh-search\\mcp\\server.mjs',
     path.resolve(process.cwd(), '..', 'dsh-search', 'mcp', 'server.mjs'),
     path.resolve(__dirname, '..', '..', '..', 'dsh-search', 'mcp', 'server.mjs'),
   ].filter((x): x is string => !!x);

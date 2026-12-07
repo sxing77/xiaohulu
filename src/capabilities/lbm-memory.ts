@@ -42,12 +42,22 @@ export const lbmSearchCapability: Capability = {
       description: '可选：若已知具体 LBM ref_id（如 c_20261206_xxx），传入可直接原文展开该条完整记忆',
       required: false,
     },
+    {
+      name: 'offset',
+      description:
+        '可选：配合 refId 使用，从第几个字符开始取（默认 0）。如果上次展开提示还有后续内容，传上次的字符数即可继续往后读。',
+      required: false,
+      default: '0',
+    },
   ],
 
   async run(inv: CapabilityInvocation): Promise<CapabilityResult> {
     const refId = typeof inv.params.refId === 'string' ? inv.params.refId.trim() : '';
     if (refId) {
-      const rec = await lbmRecall(refId, 2);
+      // around=0：只展开这一条记录本身。
+      // 传 1/2 会把同一 session（如 xiaohulu-tool）里的其他 stash 一并带出来，
+      // 导致"展开 A 却看到 B 的内容"（实测：展开 juice-1 却返回一堆黄金行情）。
+      const rec = await lbmRecall(refId, 0);
       if (!rec.ok || !rec.text) {
         return {
           answer: `未能在 LBM 中展开记忆块 ${refId}。`,
@@ -55,9 +65,20 @@ export const lbmSearchCapability: Capability = {
           confidence: 0.3,
         };
       }
+      // 分页：长记录（抓取的网页常有 4 万字符）一次给 8000，超出部分给 offset 让模型继续读，
+      // 而不是硬截断后让模型猜"后半段有什么"。
+      const PAGE = 8000;
+      const offset = Math.max(0, Number(inv.params.offset) || 0);
+      const total = rec.text.length;
+      const slice = rec.text.slice(offset, offset + PAGE);
+      const hasMore = offset + PAGE < total;
+      const pager = hasMore
+        ? `\n\n---\n（本段 ${offset}~${offset + slice.length} 字符，全文共 ${total} 字符。` +
+          `如需继续读后续，再调用 lbm_search({ refId: "${refId}", offset: ${offset + slice.length} })）`
+        : `\n\n---\n（已读到全文末尾，共 ${total} 字符）`;
       return {
-        answer: `已展开 LBM 记忆块 [${refId}] 原文：\n\n${rec.text.slice(0, 3200)}`,
-        data: { kind: 'lbm-recall', refId },
+        answer: `已展开 LBM 记忆块 [${refId}] 原文：\n\n${slice}${pager}`,
+        data: { kind: 'lbm-recall', refId, offset, total, hasMore },
         evidence: [{ grade: 'direct', label: `LBM 原文 · ${refId}` }],
         confidence: 0.95,
       };
@@ -78,9 +99,10 @@ export const lbmSearchCapability: Capability = {
     }
 
     // Auto-expand top 2 hits verbatim so follow-up questions get complete context instead of 180-char stubs
+    // around=0：只取该条记录本身，避免把同 session 的其他无关记录一并带进来
     const expanded = await Promise.all(
       hits.slice(0, 2).map(async (h) => {
-        const rec = await lbmRecall(h.refId, 1);
+        const rec = await lbmRecall(h.refId, 0);
         return { refId: h.refId, text: rec.ok ? rec.text.slice(0, 900) : '' };
       }),
     );

@@ -1183,18 +1183,18 @@ async function main() {
 
       // ── WeChat Local Vault & Daily Report (via decoupled wechat-lbm-bridge) ──
       if (req.method === 'GET' && pathname === '/api/wechat-vault/status') {
-        const [st, evs, structuredDay] = await Promise.all([
+        // getStructuredDay 内部已读了一次 events，不要再重复 getEvents（省一次磁盘 IO）
+        const [st, structuredDay] = await Promise.all([
           wechatVault.getStatus(),
-          wechatVault.getEvents(),
           wechatVault.getStructuredDay(),
         ]);
         let tools = wechatToolsStore.getSnapshot();
-        if (tools.items.length === 0 && evs.items.length > 0) {
+        if (tools.items.length === 0 && structuredDay.events.length > 0) {
           tools = await wechatToolsStore.scanFromBridgeDir(wechatVault.getBridgeDir());
         }
         return sendJson(res, 200, {
           ...st,
-          todayEvents: evs.items.slice(0, 60),
+          todayEvents: structuredDay.events.slice(0, 60),
           structuredDay,
           reports: wechatVault.listReports(),
           tools,
@@ -1293,6 +1293,22 @@ async function main() {
         }
         const article = await wechatStore.fetchAndSave(mcpBridge, articleUrl, kernel.llmClient);
         return sendJson(res, 200, { ok: true, article, items: wechatStore.list() });
+      }
+
+      // 批量重排历史文章（修复早期存下的裸文本）
+      if (req.method === 'POST' && pathname === '/api/wechat/articles/reformat-all') {
+        const results: Array<{ id: string; title: string; changed: boolean; error?: string }> = [];
+        for (const item of wechatStore.list()) {
+          const r = await wechatStore.reformat(item.id, kernel.llmClient);
+          results.push({ id: item.id, title: item.title, changed: r.changed, error: r.error });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          changed: results.filter((r) => r.changed).length,
+          total: results.length,
+          results,
+          items: wechatStore.list(),
+        });
       }
 
       const wxSyncMatch = pathname.match(/^\/api\/wechat\/articles\/([^/]+)\/sync-lbm$/);

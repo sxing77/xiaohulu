@@ -43,6 +43,8 @@ const serverCfg = {
 function locateDshSearchEntry() {
   const candidates = [
     process.env.DSH_SEARCH_MCP_PATH,
+    'D:\\project\\testProject\\dsh-search\\mcp\\server.mjs',
+    'D:\\giteeWorkspace\\dsh-search\\mcp\\server.mjs',
     path.resolve(root, '..', 'dsh-search', 'mcp', 'server.mjs'),
   ].filter(Boolean);
   return candidates.find((p) => existsSync(p)) ?? null;
@@ -66,6 +68,17 @@ async function bundleDshSearch() {
     outfile: path.join(outDir, 'mcp', 'dsh-search.mjs'),
   });
   console.log('内置封装完成 → dist/mcp/dsh-search.mjs');
+
+  // dsh-search v1.2 reads .dsh-search.env from its PROJECT_ROOT (the dist/ dir
+  // for the bundled MCP). Copy the source repo's local keys alongside it so
+  // updated API keys take effect after a rebuild.
+  const srcEnv = path.resolve(path.dirname(entry), '..', '.dsh-search.env');
+  if (existsSync(srcEnv)) {
+    await fs.copyFile(srcEnv, path.join(outDir, '.dsh-search.env'));
+    console.log('已同步 dsh-search keys → dist/.dsh-search.env');
+  } else {
+    console.warn('[warn] 未检测到 dsh-search 的 .dsh-search.env，跳过 key 同步');
+  }
 }
 
 async function run() {

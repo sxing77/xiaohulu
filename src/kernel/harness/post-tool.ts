@@ -46,10 +46,13 @@ export async function runPostToolSpill(
     session: 'xiaohulu-tool',
   });
 
-  const previewSummary = (result.answer || '').slice(0, 600);
+  // 预览要足够长，否则模型只能看到网页开头（比如"刚讲完测试设置"就断了），
+  // 容易误判内容已经拿到、或者对正文后半段瞎猜。
+  const PREVIEW_CAP = 2400;
+  const previewSummary = (result.answer || '').slice(0, PREVIEW_CAP);
   const rawDataPreview =
     result.data !== undefined && result.data !== null
-      ? JSON.stringify(result.data).slice(0, 600)
+      ? JSON.stringify(result.data).slice(0, PREVIEW_CAP)
       : '';
 
   if (stashRes.ok && stashRes.refId) {
@@ -58,10 +61,15 @@ export async function runPostToolSpill(
       refId: stashRes.refId,
       originalChars,
       summary: previewSummary,
+      previewTruncated: (result.answer || '').length > PREVIEW_CAP,
       confidence: result.confidence,
       preview: rawDataPreview,
       gaps: result.limits?.gaps ?? [],
-      recallHint: `完整无损输出（${originalChars} 字符）已存入 LBM (refId=${stashRes.refId})；如需精查正文细节请调用 lbm_search({ refId: "${stashRes.refId}" })。`,
+      recallHint:
+        `完整无损输出（${originalChars} 字符）已存入 LBM (refId=${stashRes.refId})。` +
+        `上面 summary 只是前 ${PREVIEW_CAP} 字符的预览；` +
+        `**如果问题涉及正文中段或后半部分的内容，必须先调用 lbm_search({ refId: "${stashRes.refId}" }) 展开原文，不要凭预览下结论**。` +
+        `注意：展开时只会返回这一条记录本身，不需要也不要传入其他 refId。`,
     });
     return {
       content: compact,

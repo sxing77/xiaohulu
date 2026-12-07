@@ -244,15 +244,26 @@ export async function lbmSearch(query: string, limit = 10): Promise<LbmSearchHit
 }
 
 /** Expand a specific LBM ref_id verbatim (`lbm recall <refId> --around <N>`). */
-export async function lbmRecall(refId: string, around = 2): Promise<{ ok: boolean; text: string }> {
+export async function lbmRecall(refId: string, around = 0): Promise<{ ok: boolean; text: string }> {
   const id = refId.trim();
   if (!id) return { ok: false, text: '' };
-  const res = await runLbm(['recall', id, '--around', String(Math.max(0, Math.min(5, around)))], 8000);
+  const safeAround = Math.max(0, Math.min(5, around));
+  const res = await runLbm(['recall', id, '--around', String(safeAround)], 8000);
+  let text = res.ok ? res.stdout.trim() : '';
   if (!res.ok) {
-    const g = await runLbm(['recall', id, '--scope', 'global', '--around', String(Math.max(0, Math.min(5, around)))], 8000);
-    return { ok: g.ok, text: (g.stdout || g.stderr).trim() };
+    const g = await runLbm(['recall', id, '--scope', 'global', '--around', String(safeAround)], 8000);
+    text = (g.stdout || g.stderr).trim();
+    if (!g.ok) return { ok: false, text };
   }
-  return { ok: true, text: res.stdout.trim() };
+  // 兜底：即使 around > 0 带出了同 session 的其他段落，也只保留目标 refId 所在的那一段。
+  // LBM 输出形如 "=== Segment N: 时间 (session) ===\n[ref:xxx | ...] 正文"，
+  // 这里按 [ref:] 标记切段，只留下包含目标 id 的那段。
+  if (safeAround > 0) {
+    const segments = text.split(/(?=\[ref:)/);
+    const hit = segments.find((s) => s.includes(`[ref:${id}`));
+    if (hit) text = hit.trim();
+  }
+  return { ok: true, text };
 }
 
 /**

@@ -40,8 +40,8 @@ import type { SkillStore } from './skills.js';
 import type { ProfileStore } from './profile.js';
 import { LbmNativeHarness } from './harness/pipeline.js';
 
-/** 单次请求最多几轮工具调用 —— 防止模型绕圈。 */
-const MAX_TOOL_ROUNDS = 6;
+/** 单次请求最多几轮工具调用 —— 防止模型绕圈。复杂调研（多源搜索+抓取）需要足够预算。 */
+const MAX_TOOL_ROUNDS = 8;
 
 /** 流式执行过程中的实时事件 —— 驱动灵动岛状态播报与活卡片/工作台逐字流式输出。 */
 export type AgentStreamEvent =
@@ -268,6 +268,8 @@ ${tools || '  （暂无）'}
 ## LBM 无损记忆总线（重要）
 - 你接入了本地 **LBM（Lossless Block Memory）** 外挂无损记忆库，与用户的 Antigravity / Codex / 微信沉淀共享记忆。
 - 下方如出现 \`[LBM Auto-Recall]\` 指针，或工具返回里出现 \`lbmAutoStashed: true\` 与 \`refId\`，说明完整原文已无损存盘；**需要核对原话、代码、数字或细节时，直接调用 \`lbm_search\` 并传入 \`refId\` 展开原文**，不要凭截断摘要猜。
+- 每次 \`lbm_search({ refId })\` 只返回一段（约 8000 字符）。**如果返回末尾提示"还有后续"，说明这条原文更长**——涉及后半部分的内容时，请用 \`offset\` 参数继续往后读，直到看到"已读到全文末尾"为止。不要在只读了前段的情况下断言全文没有某个信息。
+- 展开 \`refId\` 时**只传目标 refId**，不要同时传其他 refId 或加大范围，否则会读进无关记录。
 
 ## 回答风格与易读排版
 - 界面支持完整 Markdown 渲染，请用**高扫读性排版**，拒绝一整坨文字墙：
@@ -582,9 +584,19 @@ export class Agent {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       let res;
       let streamedInRound = false;
-      // 最后一轮不挂工具，强制模型汇总输出完整人话结论，避免工具轮次耗尽吐半截 JSON
+      // 最后一轮：仍然挂工具（否则模型会改用原生 DSML 文本格式吐调用意图，
+      // 而那串标记会被当成"最终回答"展示给用户），但注入强制收敛指令。
       const isLastRound = round === MAX_TOOL_ROUNDS - 1;
-      const roundTools = isLastRound || (hasImages && round === 0 && tools.length === 0)
+      if (isLastRound) {
+        messages.push({
+          role: 'user',
+          content:
+            '【轮次已用尽】本轮不要再调用任何工具。请立刻基于上面已经取得的所有信息，' +
+            '用中文直接、完整地回答用户最初的问题。' +
+            '如果某项信息确实没能拿到，如实说明缺什么，不要编造，也不要用任何工具调用格式。',
+        });
+      }
+      const roundTools = hasImages && round === 0 && tools.length === 0
         ? undefined
         : tools.length
           ? tools
@@ -707,6 +719,11 @@ export class Agent {
       // 没有工具调用 → 这就是最终回答；若因超长触发 length 截断，自动无缝续写 1 次
       if (res.toolCalls.length === 0) {
         finalText = res.content.trim();
+        // 兜底：少数情况下模型会吐纯 DSML 标记且解析后什么都不剩，此时不能把它当答案
+        if (!finalText && round < MAX_TOOL_ROUNDS - 1) {
+          notes.push(`第 ${round + 1} 轮：模型返回空内容，重试一次`);
+          continue;
+        }
         if (res.finishReason === 'length' && finalText.length > 0) {
           notes.push('输出触发单轮上限，自动无缝续写剩余内容');
           try {
@@ -850,13 +867,14 @@ export class Agent {
     }
 
     if (!finalText) {
-      // 用尽轮次还没收敛：把最后一条工具结论作为回答
+      // 用尽轮次还没收敛：不要再把原始 JSON 吐给用户，给一句人话说明 + 已取得的关键信息
       const last = collectedData[collectedData.length - 1];
-      finalText = last
-        ? '我查到了数据，但组织回答时出了点问题，原始结果如下：\n' +
-          JSON.stringify(last.data).slice(0, 600)
-        : '这次没能得出结果，请再说一次或者换个说法。';
-      notes.push('工具轮次用尽，回退到原始数据');
+      const lastData = last ? JSON.stringify(last.data).slice(0, 400) : '';
+      finalText =
+        '这个问题需要的资料比较多，我查了多轮仍然没能整理成完整结论。\n\n' +
+        (lastData ? `已经取到的部分原始数据：\n\`\`\`\n${lastData}\n\`\`\`\n\n` : '') +
+        '建议换一个更具体的问法，或者把范围缩小一点（比如只问某一款产品或某一个方面），我可以给出更准的答案。';
+      notes.push('工具轮次用尽，回退到人话说明');
     }
 
     // 没有任何工具被调用 → 纯模型回答，置信度按"无实时依据"处理

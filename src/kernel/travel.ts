@@ -78,6 +78,463 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
+/** Raw payload shape tolerated from the model (aliases allowed). */
+interface RawTripPayload {
+  summary?: string;
+  budgetBreakdown?: Partial<TripPlan['budgetBreakdown']>;
+  days?: Array<{ day?: number; title?: string; subtitle?: string; stops?: Array<Partial<TripStop>> }>;
+  wishlist?: Array<Partial<TripStop>>;
+  packingChecklist?: unknown[];
+  pitfalls?: unknown[];
+  [k: string]: unknown;
+}
+
+/**
+ * Resilient JSON parser for trip plans (mirrors files.ts strategy):
+ * 1. Strip markdown fences, parse the balanced root object.
+ * 2. Repair truncated JSON (reasoning models / small max_tokens) by rewinding to the
+ *    last complete element and closing open brackets.
+ * 3. Salvage what we can field-by-field so we never 500 on a near-miss.
+ */
+function parseTripPlanJson(content: string, reasoning?: string): RawTripPayload {
+  const sources = [content ?? '', reasoning ?? ''].filter((s) => s && s.trim());
+
+  for (const src of sources) {
+    const cleaned = src
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    const start = cleaned.indexOf('{');
+    if (start === -1) continue;
+    const body = cleaned.slice(start);
+
+    // Stage 1: direct parse
+    try {
+      return JSON.parse(body) as RawTripPayload;
+    } catch {
+      /* continue */
+    }
+
+    // Stage 2: structural bracket & truncation repair
+    let inStr = false;
+    let escaped = false;
+    const stack: Array<'{' | '['> = [];
+    let lastSafeCut = -1;
+    let lastSafeStack: Array<'{' | '['> = [];
+
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i]!;
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+      } else if (ch === '{' || ch === '[') {
+        stack.push(ch);
+      } else if (ch === '}' || ch === ']') {
+        stack.pop();
+        if (stack.length === 0) {
+          try {
+            return JSON.parse(body.slice(0, i + 1)) as RawTripPayload;
+          } catch {
+            break;
+          }
+        }
+        if (stack.length <= 2) {
+          lastSafeCut = i + 1;
+          lastSafeStack = [...stack];
+        }
+      }
+    }
+
+    if (lastSafeCut > 0 && lastSafeStack.length > 0) {
+      const prefix = body.slice(0, lastSafeCut).replace(/,\s*$/, '');
+      const closers = [...lastSafeStack]
+        .reverse()
+        .map((open) => (open === '[' ? ']' : '}'))
+        .join('');
+      try {
+        return JSON.parse(prefix + closers) as RawTripPayload;
+      } catch {
+        /* continue to Stage 3 */
+      }
+    }
+
+    // Stage 3: field-level salvage — pull at least a usable day 1 / summary
+    const summaryMatch = body.match(/"summary"\s*:\s*"((?:\\.|[^"\\])*)"/);
+    const dayStops: RawTripPayload['days'] = [];
+    const stopRe =
+      /\{\s*"time"\s*:\s*"((?:\\.|[^"\\])*)"\s*,\s*"name"\s*:\s*"((?:\\.|[^"\\])*)"[^{}]*?"duration"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+    const stops: Array<Partial<TripStop>> = [];
+    let sm: RegExpExecArray | null;
+    while ((sm = stopRe.exec(body)) !== null) {
+      stops.push({ time: sm[1], name: sm[2], duration: sm[3] });
+      if (stops.length >= 8) break;
+    }
+    if (stops.length > 0) {
+      dayStops.push({ day: 1, title: '第 1 天（部分生成）', subtitle: '', stops });
+    }
+    const pitfalls = [...body.matchAll(/"pitfalls"\s*:\s*\[([\s\S]*?)\]/)];
+    const pit = pitfalls[0]
+      ? [...pitfalls[0]![1]!.matchAll(/"((?:\\.|[^"\\])*)"/g)].map((x) => x[1]!)
+      : [];
+
+    if (summaryMatch || stops.length > 0) {
+      return { summary: summaryMatch?.[1], days: dayStops, pitfalls: pit };
+    }
+  }
+
+  throw new Error('模型未返回有效旅行看板 JSON');
+}
+
+/**
+ * Normalize loosely-shaped model output into the canonical TripPlan payload.
+ * Models (esp. Chinese ones) often answer with Chinese keys such as
+ * 行程安排 / 第1天 / 路线 / 上午 instead of days/stops. Map those across.
+ */
+function normalizeTripPayload(raw: RawTripPayload | null): RawTripPayload {
+  if (!raw) return {};
+  const pick = (obj: any, keys: string[]): any => {
+    for (const k of keys) {
+      if (obj?.[k] !== undefined && obj?.[k] !== null && obj?.[k] !== '') return obj[k];
+    }
+    return undefined;
+  };
+
+  // ── Shape-driven extraction ────────────────────────────────────────────
+  // Reasoning models change their JSON schema on almost every call (days/stops,
+  // itinerary/activities, itinerary/schedule, 行程安排/上午...). Instead of
+  // chasing key names, walk the whole object and recognise things by SHAPE.
+  const NAME_KEYS = ['name', 'title', 'activity', '活动', '名称', '地点', 'spot', 'place', '景点', 'poi', '项目', '餐厅'];  const isObj = (v: any): v is Record<string, any> => v && typeof v === 'object' && !Array.isArray(v);
+
+  const looksLikeStop = (o: any): boolean =>
+    isObj(o) && NAME_KEYS.some((k) => typeof o[k] === 'string' && o[k].trim().length > 0);
+
+  const pickFrom = (o: any, keys: string[]): any => {
+    for (const k of keys) {
+      if (o?.[k] !== undefined && o?.[k] !== null && o?.[k] !== '') return o[k];
+    }
+    return undefined;
+  };
+
+  // Arrays that look like a list of stops (all/most items are stop-like)
+  const arrayOfStops = (arr: any[]): boolean =>
+    arr.length > 0 && arr.filter(looksLikeStop).length >= Math.ceil(arr.length * 0.6);
+
+  // Arrays that look like days: items are objects that contain a nested stop array,
+  // either directly ({day, stops}) or one level deeper ({ "第1天": { 时间安排: [...] } }).
+  const hasNestedStopArray = (node: any, depth = 0): boolean => {
+    if (depth > 3 || !isObj(node)) return false;
+    for (const v of Object.values(node)) {
+      if (Array.isArray(v) && arrayOfStops(v as any[])) return true;
+      if (isObj(v) && hasNestedStopArray(v, depth + 1)) return true;
+    }
+    return false;
+  };
+  // An object counts as a "day" if it holds a nested stop array OR carries several
+  // time-slot objects (上午/午餐/下午/晚餐 …) with descriptive content.
+  const SLOT_KEY_RE = /^(上午|中午|午餐|下午|晚上|晚餐|morning|afternoon|evening|lunch|dinner)/;
+  const looksLikeDayObject = (it: any): boolean => {
+    if (!isObj(it)) return false;
+    if (hasNestedStopArray(it)) return true;
+    // unwrap single-key wrapper: { "第1天": {...} }
+    const keys = Object.keys(it);
+    const inner = keys.length === 1 && isObj(it[keys[0]!]) ? it[keys[0]!] : it;
+    if (!isObj(inner)) return false;
+    if (hasNestedStopArray(inner)) return true;
+    return Object.keys(inner).filter((k) => SLOT_KEY_RE.test(k)).length >= 2;
+  };
+  const arrayOfDays = (arr: any[]): boolean =>
+    arr.length > 0 && arr.filter((it) => looksLikeDayObject(it)).length >= Math.ceil(arr.length * 0.6);
+
+  // DFS: collect every array with a rough depth, so we can pick the shallowest day list
+  type ArrHit = { arr: any[]; depth: number; key: string };
+  const allArrays: ArrHit[] = [];
+  const seen = new Set<any>();
+  const walk = (node: any, depth: number, key: string) => {
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      allArrays.push({ arr: node, depth, key });
+      node.slice(0, 40).forEach((item) => walk(item, depth + 1, key));
+      return;
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (v && typeof v === 'object') walk(v, depth + 1, k);
+    }
+  };
+  walk(raw, 0, 'root');
+
+  const dayArrays = allArrays.filter((h) => arrayOfDays(h.arr)).sort((a, b) => a.depth - b.depth);
+  // Arrays injected as *reference material* (prompt context such as 高德真实景点参考)
+  // must never be treated as itinerary/wishlist content.
+  const REF_KEY_RE = /参考|参考景点|高德|真实|reference|context|prompt/i;
+  const stopArraysFlat = allArrays
+    .filter((h) => arrayOfStops(h.arr) && !arrayOfDays(h.arr) && !REF_KEY_RE.test(h.key))
+    .sort((a, b) => b.arr.length - a.arr.length);
+
+  // Category inference
+  const catMap: Record<string, StopCategory> = {
+    景点: 'sight', 景区: 'sight', 公园: 'sight', 博物馆: 'sight', 寺: 'sight', 湖: 'sight',
+    美食: 'food', 餐: 'food', 餐厅: 'food', 小吃: 'food', 饮: 'food',
+    住宿: 'hotel', 酒店: 'hotel', 客栈: 'hotel', 民宿: 'hotel',
+    购物: 'shop', 商城: 'shop', 商场: 'shop',
+    交通: 'transport', 车站: 'transport', 机场: 'transport',
+  };
+  const FOOD_RE = /餐|吃|美食|火锅|小吃|茶|咖啡|羊肉|牛肉|面|饭|馆|烧烤|串|甜品|酒|食府|菜馆|饺子|包子/;
+  const toCat = (v: unknown): StopCategory => {
+    const s = String(v ?? '');
+    if (['sight', 'food', 'hotel', 'shop', 'transport'].includes(s)) return s as StopCategory;
+    for (const [zh, cat] of Object.entries(catMap)) if (s.includes(zh)) return cat;
+    return FOOD_RE.test(s) ? 'food' : 'sight';
+  };
+
+  const toStop = (a: any, fallbackTime = '待定'): Partial<TripStop> | null => {
+    if (typeof a === 'string' && a.trim()) {
+      return {
+        time: fallbackTime,
+        name: a.trim().slice(0, 60),
+        category: toCat(a),
+        duration: '约 1.5 小时',
+        tip: '',
+        costEstimate: 0,
+      };
+    }
+    if (!isObj(a)) return null;
+    // Name may live under many keys; when absent, derive it from a descriptive
+    // field such as 安排 / 推荐 (common in Chinese object-style itineraries).
+    let name = pickFrom(a, NAME_KEYS);
+    let derivedFromDesc = false;
+    if (typeof name !== 'string' || !name.trim()) {
+      const desc = pickFrom(a, ['安排', '推荐', 'description', 'desc', 'detail', '内容']);
+      if (typeof desc === 'string' && desc.trim()) {
+        name = desc.trim();
+        derivedFromDesc = true;
+      }
+    }
+    if (typeof name !== 'string' || !name.trim()) return null;
+    // If the name came from a long description, take the leading place phrase.
+    let displayName = name.trim();
+    if (derivedFromDesc) {
+      const cut = displayName.split(/[，。；,;(（:：]/)[0]?.trim();
+      displayName = (cut && cut.length >= 2 ? cut : displayName).slice(0, 60);
+    }
+    const explicitCat = pickFrom(a, ['category', 'type', '类型', '分类']);
+    const cost = pickFrom(a, [
+      'costEstimate', 'cost_per_person_cny', 'cost', 'estimated_cost',
+      '花费', '人均花费估算', '人均', 'per_capita_cny', 'budget',
+    ]);
+    return {
+      time: String(pickFrom(a, ['time', '时间段', '开始时间', 'slot']) ?? fallbackTime).trim(),
+      name: displayName,
+      category: explicitCat ? toCat(explicitCat) : toCat(displayName),
+      duration: String(pickFrom(a, ['duration', '时长', '游玩时长']) ?? '约 1.5 小时').trim(),
+      transitToNext: pickFrom(a, ['transitToNext', '交通', '衔接', 'transit']),
+      costEstimate: Number(cost) || 0,
+      tip: String(pickFrom(a, ['tip', 'note', 'notes', '备注', '提示', '说明']) ?? '').trim(),
+    };
+  };
+
+  const days: NonNullable<RawTripPayload['days']> = [];
+
+  const collectStopsFrom = (dayObj: any): Array<Partial<TripStop>> => {
+    const stops: Array<Partial<TripStop>> = [];
+
+    // Unwrap single-key day objects like { "第1天": { ... } } / { "day1": {...} }
+    let day = dayObj;
+    if (isObj(dayObj) && !NAME_KEYS.some((k) => typeof dayObj[k] === 'string')) {
+      const keys = Object.keys(dayObj);
+      if (keys.length === 1 && isObj(dayObj[keys[0]!])) {
+        day = dayObj[keys[0]!];
+      }
+    }
+
+    // Universal slot handling: each slot value may be a string, a string[],
+    // or an object with 名称/name/人均/per_capita.
+    const SLOTS: Array<[string[], string]> = [
+      [['上午', 'morning'], '09:30'],
+      [['中午', '午餐', 'lunch'], '12:00'],
+      [['下午', 'afternoon'], '14:30'],
+      [['晚上', '晚餐', 'evening', 'dinner'], '18:30'],
+    ];
+    const pushSlotValue = (v: any, time: string) => {
+      if (v == null) return;
+      if (typeof v === 'string') {
+        const s = toStop(v.trim(), time);
+        if (s) stops.push({ ...s, time });
+        return;
+      }
+      if (Array.isArray(v)) {
+        for (const item of v) pushSlotValue(item, time);
+        return;
+      }
+      // object form: { 名称/name, 人均/per_capita, ... }
+      const s = toStop(v, time);
+      if (s) stops.push({ ...s, time });
+    };
+
+    // 1) nested arrays of stops (activities/spots/节点...) — skip pure-string arrays,
+    //    those are handled as slots below.
+    for (const [k, v] of Object.entries(day ?? {})) {
+      if (Array.isArray(v) && arrayOfStops(v as any[])) {
+        const isSlotKey = SLOTS.some(([keys]) => keys.includes(k));
+        for (const item of v as any[]) {
+          const s = toStop(item);
+          if (s) stops.push(isSlotKey ? { ...s, time: s.time || '待定' } : s);
+        }
+      }
+    }
+
+    // 2) explicit slots — values may be string / string[] / object.
+    //    Walk every slot-like key on the day object so variants like "上午至中午"
+    //    or "早餐" are also captured.
+    const slotEntries: Array<[string, string]> = [
+      ['上午', '09:30'],
+      ['morning', '09:30'],
+      ['中午', '12:00'],
+      ['午餐', '12:00'],
+      ['lunch', '12:00'],
+      ['下午', '14:30'],
+      ['afternoon', '14:30'],
+      ['晚上', '18:30'],
+      ['晚餐', '18:30'],
+      ['evening', '18:30'],
+      ['dinner', '18:30'],
+    ];
+    let didSlots = false;
+    for (const [k, v] of Object.entries(day ?? {})) {
+      const hit = slotEntries.find(([sk]) => k.startsWith(sk) || k.includes(sk));
+      if (!hit) continue;
+      // arrays of objects were already handled in step 1
+      if (Array.isArray(v) && (v as any[]).every((x) => typeof x !== 'string')) continue;
+      if (v == null || (typeof v === 'string' && !v.trim())) continue;
+      pushSlotValue(v, hit[1]);
+      didSlots = true;
+    }
+    void didSlots;
+
+    // 3) accommodation / transport as extra stops when nothing else produced
+    if (stops.length === 0) {
+      const hotel = pickFrom(day, ['住宿', '住宿建议', 'hotel', 'accommodation']);
+      if (hotel && typeof hotel === 'object') {
+        const hn = pickFrom(hotel, ['名称', 'name', '区域', 'type']);
+        if (hn) {
+          stops.push({
+            time: '当晚',
+            name: String(hn).trim(),
+            category: 'hotel',
+            duration: '过夜',
+            costEstimate: Number(pickFrom(hotel, ['人均', 'per_capita', '参考房费', 'cost'])) || 0,
+            tip: String(pickFrom(hotel, ['推荐', 'note', '说明']) ?? '').trim(),
+          });
+        }
+      }
+    }
+
+    return stops;
+  };
+
+  if (dayArrays.length > 0) {
+    const chosen = dayArrays[0]!.arr;
+    chosen.forEach((d: any, di: number) => {
+      if (!isObj(d)) return;
+      const stops = collectStopsFrom(d);
+      if (stops.length === 0) return;
+      const dayNum = Number(pickFrom(d, ['day', '天数', '日', 'dayIndex'])) || di + 1;
+      const titleRaw =
+        pickFrom(d, ['title', 'theme', '主题', '标题', 'name']) ??
+        Object.entries(d).find(([k]) => /^第\s*\d+\s*天/.test(k))?.[1];
+      const title =
+        typeof titleRaw === 'string'
+          ? titleRaw
+          : isObj(titleRaw)
+            ? String(pickFrom(titleRaw, ['name', 'title', 'theme', 'text']) ?? '')
+            : '';
+      days.push({
+        day: dayNum,
+        title: String(title).trim() || `第 ${dayNum} 天`,
+        subtitle: String(pickFrom(d, ['subtitle', '片区', '说明', '路线', 'route', 'summary']) ?? '').trim(),
+        stops,
+      });
+    });
+  } else if (stopArraysFlat.length > 0) {
+    // No day grouping — treat the biggest stop list as a single day
+    const stops = stopArraysFlat[0]!.arr.map((x: any) => toStop(x)).filter((x): x is Partial<TripStop> => !!x);
+    if (stops.length > 0) {
+      days.push({ day: 1, title: '第 1 天', subtitle: '', stops });
+    }
+  }
+
+  // Wishlist: stop-like arrays that are NOT the day array we consumed
+  const consumedArr = dayArrays.length > 0 ? dayArrays[0]!.arr : null;
+  const wishArrays = stopArraysFlat.filter((h) => h.arr !== consumedArr);
+  let wishlist: Array<Partial<TripStop>> = [];
+  // Prefer arrays whose key hints at alternatives/wishlist
+  const wishHint = /wish|alternat|备选|心愿|backup|option/i;
+  const hinted = wishArrays.filter((h) => wishHint.test(h.key));
+  const wishSource = (hinted.length > 0 ? hinted : wishArrays).sort((a, b) => b.arr.length - a.arr.length)[0];
+  if (wishSource) {
+    wishlist = wishSource.arr
+      .map((x: any) => toStop(x, '备选'))
+      .filter((x): x is Partial<TripStop> => !!x)
+      .slice(0, 6)
+      .map((x) => ({ ...x, time: '备选' }));
+  }
+
+  // Packing checklist
+  const rawPacking = pick(raw, ['packingChecklist', 'packing', '出行清单', '必备清单', '携带清单']);
+  const packingChecklist = Array.isArray(rawPacking)
+    ? rawPacking.map((x) => (typeof x === 'string' ? x : String((x as any)?.text ?? (x as any)?.name ?? ''))).filter(Boolean)
+    : [];
+
+  // Pitfalls: tips / pitfalls / 避坑 / 注意事项 / 备注
+  const rawPit = pick(raw, ['pitfalls', 'tips', '避坑', '避坑提醒', '注意事项', '备注', 'warnings']);
+  const pitfalls = Array.isArray(rawPit)
+    ? rawPit
+        .map((x) => (typeof x === 'string' ? x : String((x as any)?.text ?? (x as any)?.note ?? (x as any)?.tip ?? '')))
+        .filter(Boolean)
+    : typeof rawPit === 'string'
+      ? [rawPit]
+      : [];
+
+  // Budget: budgetBreakdown / budget_breakdown_per_person_cny / 预算明细...
+  const budgetRaw = pick(raw, [
+    'budgetBreakdown',
+    'budget_breakdown_per_person_cny',
+    '预算估算_人均',
+    '预算明细人均估算',
+    '预算拆分',
+    '预算',
+    'budget',
+  ]);
+  const budgetBreakdown =
+    budgetRaw && typeof budgetRaw === 'object'
+      ? {
+          lodging: Number(pick(budgetRaw, ['lodging', 'accommodation', '住宿', '住宿费'])) || undefined,
+          food: Number(pick(budgetRaw, ['food', '餐饮', '餐饮费'])) || undefined,
+          transport: Number(pick(budgetRaw, ['transport', '市内交通', '交通', '交通费'])) || undefined,
+          tickets: Number(pick(budgetRaw, ['tickets', '门票', '门票与体验', '门票费'])) || undefined,
+        }
+      : undefined;
+
+  const summaryRaw = pick(raw, ['summary', '摘要', '亮点', '总览', '行程亮点', 'overview']);
+  const summary =
+    summaryRaw === undefined
+      ? undefined
+      : Array.isArray(summaryRaw)
+        ? summaryRaw.join('；')
+        : typeof summaryRaw === 'object' && summaryRaw
+          ? String((summaryRaw as any).text ?? '')
+          : String(summaryRaw);
+
+  return { summary, budgetBreakdown, days, wishlist, packingChecklist, pitfalls };
+}
+
 export class TravelStore {
   private readonly file: string;
   private trips: TripPlan[] = [];
@@ -186,41 +643,31 @@ ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
 1. 严格按地理位置顺路排程，绝不让用户在同一天横跨城市折返跑。
 2. 每天安排 3~5 个清晰节点（含早中晚与美食），每个节点附带去下一站的交通衔接建议（\`transitToNext\`，如「步行 12 分钟」或「地铁 2 号线 20 分钟」）。
 3. 额外提供 3~4 个「备选心愿单 (\`wishlist\`)」地点，方便用户在看板里按心情拖入或替换某一天。
-4. 严格输出纯 JSON（不要 markdown 代码块、不要多余说明）：
+4. **你的整条回复只允许是一个 JSON 对象，不得有任何其他文字**：不要 Markdown 标题、不要表格、不要「以下是行程」之类开场白、不要 \`\`\` 代码块、不要结尾说明。回复第一个字符必须是 {，最后一个字符必须是 }。
+5. **必须使用下列英文键名，不要翻译成中文键名**（不要写「行程安排」「第1天」「上午」，必须写 days/stops/time/name）：
 {
   "summary": "2句精炼行程亮点与节奏总结",
   "budgetBreakdown": { "lodging": 800, "food": 600, "transport": 400, "tickets": 300 },
   "days": [
     {
       "day": 1,
-      "title": "第 1 天主题（如：老城人文 + 夜景美食）",
-      "subtitle": "片区顺路说明（如：城东片区集中逛，不走回头路）",
+      "title": "第 1 天主题",
+      "subtitle": "片区顺路说明",
       "stops": [
-        {
-          "time": "09:30",
-          "name": "真实准确地点名",
-          "category": "sight | food | hotel | shop | transport",
-          "duration": "约 2 小时",
-          "transitToNext": "步行 10 分钟 / 打车 12 分钟约 ¥15",
-          "costEstimate": 60,
-          "tip": "一句实用避坑或预约提示"
-        }
+        { "time": "09:30", "name": "真实地点名", "category": "sight", "duration": "约 2 小时", "transitToNext": "步行 10 分钟", "costEstimate": 60, "tip": "避坑提示" },
+        { "time": "12:30", "name": "餐厅名", "category": "food", "duration": "约 1 小时", "transitToNext": "打车 12 分钟约 ¥15", "costEstimate": 80, "tip": "建议提前排队" },
+        { "time": "14:30", "name": "下午景点", "category": "sight", "duration": "约 2 小时", "transitToNext": "步行 8 分钟", "costEstimate": 45, "tip": "" }
       ]
     }
   ],
   "wishlist": [
-    {
-      "time": "备选",
-      "name": "备选好去处",
-      "category": "sight | food | shop",
-      "duration": "约 1.5 小时",
-      "costEstimate": 50,
-      "tip": "适合雨天或精力充沛时加塞"
-    }
+    { "time": "备选", "name": "备选好去处", "category": "sight", "duration": "约 1.5 小时", "costEstimate": 50, "tip": "适合雨天加塞" },
+    { "time": "备选", "name": "备选餐厅", "category": "food", "duration": "约 1 小时", "costEstimate": 70, "tip": "排队久可换" }
   ],
-  "packingChecklist": ["身份证/学生证", "舒适运动鞋", "晴雨伞"],
+  "packingChecklist": ["身份证/学生证", "舒适运动鞋", "晴雨伞", "充电宝"],
   "pitfalls": ["避坑提示 1", "避坑提示 2"]
-}`;
+}
+硬性要求：每天的 stops 至少 3 项（含至少 1 个 food）；wishlist 至少 3 项；packingChecklist 至少 4 项；pitfalls 至少 2 项。category 只能取 sight / food / hotel / shop / transport 之一。`;
 
     const userMsg = `目的地：${destination}
 天数：${daysCount} 天
@@ -228,26 +675,104 @@ ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
 同行人群：${companions}
 偏好风格：${style}
 当地近期天气参考：${weatherOverview}
-${amapContext ? '\n' + amapContext : ''}`;
+${amapContext ? '\n' + amapContext : ''}
+
+现在只输出上面规定的那个 JSON 对象，不要输出任何其他内容。`;
 
     const res = await llm.chat(
       [
         { role: 'system', content: systemMsg },
         { role: 'user', content: userMsg },
       ],
-      { temperature: 0.35, maxTokens: 2400 },
+      // 推理模型思考会先吃掉大量 token；jsonMode 强制 JSON 输出，预算给足以免截断。
+      {
+        temperature: 0.35,
+        maxTokens: 8192,
+        jsonMode: true,
+        // 强约束：直接把看板 schema 交给模型，显著减少"自创键名"导致的解析失败。
+        // 端点不支持 json_schema 时会自动回退到 json_object / 纯文本。
+        jsonSchema: {
+          name: 'trip_plan',
+          schema: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string' },
+              budgetBreakdown: {
+                type: 'object',
+                properties: {
+                  lodging: { type: 'number' },
+                  food: { type: 'number' },
+                  transport: { type: 'number' },
+                  tickets: { type: 'number' },
+                },
+              },
+              days: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    day: { type: 'number' },
+                    title: { type: 'string' },
+                    subtitle: { type: 'string' },
+                    stops: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          time: { type: 'string' },
+                          name: { type: 'string' },
+                          category: { type: 'string', enum: ['sight', 'food', 'hotel', 'shop', 'transport'] },
+                          duration: { type: 'string' },
+                          transitToNext: { type: 'string' },
+                          costEstimate: { type: 'number' },
+                          tip: { type: 'string' },
+                        },
+                        required: ['time', 'name', 'category'],
+                      },
+                    },
+                  },
+                  required: ['day', 'title', 'stops'],
+                },
+              },
+              wishlist: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    time: { type: 'string' },
+                    name: { type: 'string' },
+                    category: { type: 'string', enum: ['sight', 'food', 'hotel', 'shop', 'transport'] },
+                    duration: { type: 'string' },
+                    costEstimate: { type: 'number' },
+                    tip: { type: 'string' },
+                  },
+                  required: ['name', 'category'],
+                },
+              },
+              packingChecklist: { type: 'array', items: { type: 'string' } },
+              pitfalls: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['summary', 'days'],
+          },
+        },
+      },
     );
 
-    const m = res.content.trim().match(/\{[\s\S]*\}/);
-    if (!m) throw new Error('模型未返回有效旅行看板 JSON');
-    const parsed = JSON.parse(m[0]) as {
-      summary?: string;
-      budgetBreakdown?: Partial<TripPlan['budgetBreakdown']>;
-      days?: Array<{ day?: number; title?: string; subtitle?: string; stops?: Array<Partial<TripStop>> }>;
-      wishlist?: Array<Partial<TripStop>>;
-      packingChecklist?: string[];
-      pitfalls?: string[];
-    };
+    const parsed = normalizeTripPayload(parseTripPlanJson(res.content, res.reasoningContent ?? ''));
+
+    // Debug aid: dump the raw model reply + normalized result when explicitly enabled.
+    if (process.env.XIAOHULU_DEBUG_TRAVEL === '1') {
+      try {
+        const fsx = await import('node:fs');
+        fsx.writeFileSync(
+          path.join(os.tmpdir(), `xiaohulu-travel-debug-${Date.now()}.json`),
+          JSON.stringify({ finishReason: res.finishReason, rawContent: res.content, rawReasoning: res.reasoningContent, parsed }, null, 2),
+          'utf8',
+        );
+      } catch {
+        /* ignore */
+      }
+    }
 
     const normalizeStop = (raw: Partial<TripStop>, prefix: string, idx: number): TripStop => {
       const name = String(raw.name || '未命名地点').trim();
@@ -313,7 +838,7 @@ ${amapContext ? '\n' + amapContext : ''}`;
       },
       wishlist,
       days,
-      packingChecklist: (parsed.packingChecklist ?? ['身份证', '充电宝', '晴雨伞']).slice(0, 10).map((t, i) => ({
+      packingChecklist: (parsed.packingChecklist?.length ? parsed.packingChecklist : ['身份证', '充电宝', '晴雨伞', '舒适运动鞋']).slice(0, 10).map((t, i) => ({
         id: `pk_${i}`,
         text: String(t).trim(),
         done: false,

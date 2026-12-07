@@ -86,6 +86,8 @@ export interface WechatStructuredDay {
   date: string;
   totalEvents: number;
   chats: WechatChatGroupSummary[];
+  /** 当日标准化事件原文（供 status 接口直接复用，避免重复读文件） */
+  events: WechatStandardEvent[];
 }
 
 export interface WechatSessionItem {
@@ -173,8 +175,25 @@ export class WechatVaultService {
   private readonly reportsFile: string;
   private reports: WechatDailyReport[] = [];
 
+  /**
+   * status 缓存。
+   *
+   * 为什么需要：每次 `bridge.py status` 都要起一个 Python 进程（~135ms 启动 +
+   * ~235ms 导入依赖）+ 一次 `lbm brief` 子进程（~143ms），合计约 500ms。
+   * 而前端每次进「微信中心」、每次切子 Tab 都会请求，用户感受就是「挂载很慢」。
+   * 桥本身是本地固定路径，状态变化不频繁，缓存 8 秒完全够用。
+   */
+  private statusCache: { at: number; value: WechatBridgeStatus } | null = null;
+  private statusInflight: Promise<WechatBridgeStatus> | null = null;
+  private static readonly STATUS_TTL_MS = 8_000;
+
   constructor(homeDir: string) {
     this.reportsFile = path.join(homeDir, 'wechat-reports.json');
+  }
+
+  /** 让缓存立即失效（同步完成、保存配置后调用）。 */
+  invalidateStatusCache(): void {
+    this.statusCache = null;
   }
 
   async load(): Promise<WechatDailyReport[]> {
@@ -246,21 +265,42 @@ export class WechatVaultService {
     }
   }
 
-  async getStatus(): Promise<WechatBridgeStatus> {
-    const dir = locateBridgeDir();
-    if (!dir) {
-      return { installed: false, bridgeDir: '' };
+  async getStatus(opts?: { force?: boolean }): Promise<WechatBridgeStatus> {
+    const now = Date.now();
+    // 命中缓存（且未要求强制刷新）→ 直接返回，省掉 ~500ms 的子进程开销
+    if (!opts?.force && this.statusCache && now - this.statusCache.at < WechatVaultService.STATUS_TTL_MS) {
+      return this.statusCache.value;
     }
-    const res = await this.runBridge(['status', '--json'], 15_000);
-    if (!res.ok) {
-      return { installed: true, bridgeDir: dir, error: res.stderr.trim() };
-    }
-    try {
-      const parsed = JSON.parse(res.stdout.trim()) as Partial<WechatBridgeStatus>;
-      return { installed: true, bridgeDir: dir, ...parsed };
-    } catch {
-      return { installed: true, bridgeDir: dir, error: '无法解析 bridge.py status 输出' };
-    }
+    // 已有请求在飞 → 复用同一个 Promise，避免前端并发触发多次 Python 进程
+    if (this.statusInflight) return this.statusInflight;
+
+    this.statusInflight = (async (): Promise<WechatBridgeStatus> => {
+      const dir = locateBridgeDir();
+      if (!dir) {
+        return { installed: false, bridgeDir: '' };
+      }
+      // --fast：跳过 bridge.py 内部的 `lbm brief` 子进程探测，把单次 status 从
+      // ~500ms 压到 ~370ms（Python 启动 + 导入依赖是硬开销，无法再省）。
+      const res = await this.runBridge(['status', '--json', '--fast'], 15_000);
+      if (!res.ok) {
+        return { installed: true, bridgeDir: dir, error: res.stderr.trim() };
+      }
+      try {
+        const parsed = JSON.parse(res.stdout.trim()) as Partial<WechatBridgeStatus>;
+        return { installed: true, bridgeDir: dir, ...parsed };
+      } catch {
+        return { installed: true, bridgeDir: dir, error: '无法解析 bridge.py status 输出' };
+      }
+    })()
+      .then((value) => {
+        this.statusCache = { at: Date.now(), value };
+        return value;
+      })
+      .finally(() => {
+        this.statusInflight = null;
+      });
+
+    return this.statusInflight;
   }
 
   async getEvents(date = localDateKey()): Promise<{ date: string; items: WechatStandardEvent[] }> {
@@ -343,7 +383,7 @@ export class WechatVaultService {
       return b.count - a.count;
     });
 
-    return { date, totalEvents: items.length, chats };
+    return { date, totalEvents: items.length, chats, events: items };
   }
 
   async listSessions(limit = 120): Promise<{ ok: boolean; sessions: WechatSessionItem[]; error?: string }> {
@@ -442,6 +482,7 @@ export class WechatVaultService {
         },
       };
       await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify(next, null, 2), 'utf8');
+      this.invalidateStatusCache();
       return { ok: true, config: next };
     } catch (err) {
       return { ok: false, error: (err as Error).message || '写入配置失败' };
@@ -457,6 +498,7 @@ export class WechatVaultService {
     if (opts.dryRun) args.push('--dry-run');
     if (opts.skipCapture) args.push('--skip-capture');
     const res = await this.runBridge(args, 300_000);
+    this.invalidateStatusCache();
     try {
       const parsed = JSON.parse(res.stdout.trim()) as {
         ok: boolean;

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkBreaks from 'remark-breaks';
 import { AlertTriangle, ExternalLink } from 'lucide-react';
 import { api } from '../lib/api';
 
@@ -293,6 +294,18 @@ function NewsRichBlock({ data }: { data: NewsData }) {
   );
 }
 
+/** 从 React children 里提取纯文本（用于判断段落长短）。 */
+function extractText(node: unknown): string {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractText).join('');
+  if (typeof node === 'object' && 'props' in (node as Record<string, unknown>)) {
+    const props = (node as { props?: { children?: unknown } }).props;
+    return extractText(props?.children);
+  }
+  return '';
+}
+
 function MarkdownProse({ content, compact }: { content: string; compact?: boolean }) {
   return (
     <div
@@ -303,7 +316,7 @@ function MarkdownProse({ content, compact }: { content: string; compact?: boolea
       }
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkBreaks]}
         components={{
           h1: ({ children }) => (
             <h1 className="text-[14.5px] font-bold text-[#302c25] mt-3 mb-1.5 first:mt-0 break-words">{children}</h1>
@@ -317,7 +330,18 @@ function MarkdownProse({ content, compact }: { content: string; compact?: boolea
           h3: ({ children }) => (
             <h3 className="text-[12.5px] font-bold text-[#302c25] mt-2.5 mb-1 first:mt-0 break-words">{children}</h3>
           ),
-          p: ({ children }) => <p className="mb-2 last:mb-0 break-words">{children}</p>,
+          p: ({ children }) => {
+            // 公众号正文常有大量「单行短段落」（编号、卡片标题），
+            // 按默认 mb-2 渲染会变成一串间距很大的碎片。
+            // 这里对纯文本提取后判断：短行用紧凑间距，正常段落用常规间距。
+            const text = extractText(children);
+            const isShort = text.length > 0 && text.length <= 22;
+            return (
+              <p className={`break-words ${isShort ? 'mb-0.5 leading-[1.6]' : 'mb-2 last:mb-0'}`}>
+                {children}
+              </p>
+            );
+          },
           strong: ({ children }) => <strong className="font-semibold text-[#302c25]">{children}</strong>,
           em: ({ children }) => <em className="italic text-[#6f685c]">{children}</em>,
           ul: ({ children }) => (
