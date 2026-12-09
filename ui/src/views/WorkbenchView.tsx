@@ -30,6 +30,19 @@ import {
 } from '../lib/api';
 import { fileToAttachedImage, type AttachedImage } from '../lib/image';
 
+const RAIL_WIDTH_KEY = 'xhl.rail.width';
+const RAIL_COLLAPSED_KEY = 'xhl.rail.collapsed';
+const RAIL_MIN = 300;
+const RAIL_MAX = 560;
+const RAIL_DEFAULT = 424;
+const STAGE_MIN = 520;
+const NARROW_QUERY = '(max-width: 1099px)';
+
+function readRailWidth(): number {
+  const v = Number(localStorage.getItem(RAIL_WIDTH_KEY));
+  return Number.isFinite(v) && v >= RAIL_MIN && v <= RAIL_MAX ? v : RAIL_DEFAULT;
+}
+
 export function WorkbenchView() {
   const [scene, setScene] = useState<Scene>('ask');
   const [status, setStatus] = useState<StatusResponse | null>(null);
@@ -58,6 +71,16 @@ export function WorkbenchView() {
   const [dragOverAsk, setDragOverAsk] = useState(false);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [digestArchiveMsg, setDigestArchiveMsg] = useState('');
+
+  // Right rail: resizable + collapsible, remembered across launches
+  const [railWidth, setRailWidth] = useState<number>(readRailWidth);
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(
+    () => localStorage.getItem(RAIL_COLLAPSED_KEY) === '1',
+  );
+  const [railDrawerOpen, setRailDrawerOpen] = useState(false);
+  const [isNarrow, setIsNarrow] = useState<boolean>(() => window.matchMedia(NARROW_QUERY).matches);
+  const [railDragging, setRailDragging] = useState(false);
+  const askRowRef = useRef<HTMLDivElement>(null);
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const autoFollowRef = useRef(true);
@@ -135,6 +158,56 @@ export function WorkbenchView() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  // ── Right rail: narrow detection, persistence, drag-to-resize ────────────
+  useEffect(() => {
+    const mq = window.matchMedia(NARROW_QUERY);
+    const apply = () => setIsNarrow(mq.matches);
+    apply();
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem(RAIL_WIDTH_KEY, String(railWidth));
+  }, [railWidth]);
+
+  useEffect(() => {
+    localStorage.setItem(RAIL_COLLAPSED_KEY, railCollapsed ? '1' : '0');
+  }, [railCollapsed]);
+
+  const railHidden = isNarrow ? !railDrawerOpen : railCollapsed;
+
+  const toggleRail = useCallback(() => {
+    if (isNarrow) setRailDrawerOpen((v) => !v);
+    else setRailCollapsed((v) => !v);
+  }, [isNarrow]);
+
+  const startRailDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setRailDragging(true);
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+  };
+
+  const moveRailDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!railDragging) return;
+    const row = askRowRef.current;
+    if (!row) return;
+    const rect = row.getBoundingClientRect();
+    const room = rect.width - 40 - 16 - STAGE_MIN;
+    const max = Math.min(RAIL_MAX, room);
+    const next = Math.round(rect.right - 20 - e.clientX);
+    setRailWidth(Math.min(Math.max(next, RAIL_MIN), Math.max(RAIL_MIN, max)));
+  };
+
+  const endRailDrag = () => {
+    if (!railDragging) return;
+    setRailDragging(false);
+    document.body.style.userSelect = '';
+    document.body.style.cursor = '';
+  };
 
   // ── Chronological Stream Scroll & Collapse ──────────────────────────────
   const scrollChatToBottom = (smooth = true) => {
@@ -449,7 +522,7 @@ export function WorkbenchView() {
   const connectedMcpCount = mcpServers.filter((m) => m.connected).length;
 
   return (
-    <div className="w-full h-full warm-desk-bg text-[#302c25] flex flex-col overflow-hidden">
+    <div className="w-full h-full warm-desk-bg text-[var(--ink)] flex flex-col overflow-hidden">
       {/* Juice-1 Direction 1 — 「晨光暖伴」 Native Desktop Shell */}
       <div className="relative flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
         <TopNavBar
@@ -467,11 +540,14 @@ export function WorkbenchView() {
 
         <main className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
           {scene === 'ask' && (
-            <div className="flex-1 min-h-0 min-w-0 grid grid-cols-1 lg:grid-cols-[1fr_388px] xl:grid-cols-[1fr_424px] gap-4 p-4 sm:p-5 overflow-hidden">
+            <div
+              ref={askRowRef}
+              className="flex-1 min-h-0 min-w-0 flex p-4 sm:p-5 overflow-hidden relative"
+            >
               {/* Left: Warm Companion Stage */}
               <div
-                className={`min-h-0 min-w-0 rounded-[20px] border border-[#e8e3d8] bg-gradient-to-b from-[#fff9e8]/75 to-[#fffaf6]/95 flex flex-col relative overflow-hidden transition-colors ${
-                  dragOverAsk ? 'ring-2 ring-[#ff9955]/50' : ''
+                className={`flex-1 min-h-0 min-w-0 rounded-[var(--r-panel)] bg-gradient-to-b from-[#fffdf8] to-[#fffaf1] shadow-[var(--sh-1)] flex flex-col relative overflow-hidden transition-shadow ${
+                  dragOverAsk ? 'ring-2 ring-[var(--accent)]/50' : ''
                 }`}
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -517,6 +593,8 @@ export function WorkbenchView() {
                     setAskInput(prompt);
                     if (intent) setAskIntent(intent);
                   }}
+                  railHidden={railHidden}
+                  onToggleRail={toggleRail}
                 />
 
                 <ComposerBar
@@ -544,22 +622,99 @@ export function WorkbenchView() {
               </div>
 
               {/* Right: Live Personal Desk Rail (WeChat + Tilted Todos + Schedule Runs + Travel) */}
-              <HomeDeskRail
-                vault={vaultStatus}
-                notes={notes}
-                schedules={schedules}
-                scheduleRuns={scheduleRuns}
-                trips={tripsList}
-                runningScheduleId={runningScheduleId}
-                onQuickAddNote={quickAddHomeNote}
-                onToggleNote={toggleNoteVisible}
-                onRunSchedule={handleRunScheduleFromHome}
-                onSelectScene={setScene}
-                onOpenSettings={openSettings}
-                onPickPrompt={(prompt) => {
-                  setAskInput(prompt);
-                }}
-              />
+              {!isNarrow && !railCollapsed && (
+                <>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="拖动调整右侧案头宽度（双击恢复默认）"
+                    onPointerDown={startRailDrag}
+                    onPointerMove={moveRailDrag}
+                    onPointerUp={endRailDrag}
+                    onPointerCancel={endRailDrag}
+                    onDoubleClick={() => setRailWidth(RAIL_DEFAULT)}
+                    className="group relative w-4 shrink-0 cursor-col-resize flex items-center justify-center"
+                  >
+                    <span
+                      className={`w-1 h-9 rounded-full transition-colors ${
+                        railDragging
+                          ? 'bg-[var(--accent)]'
+                          : 'bg-transparent group-hover:bg-[var(--accent)]/70'
+                      }`}
+                    />
+                    {railDragging && (
+                      <span className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 px-2 py-1 rounded-[6px] bg-[var(--ink)] text-white text-[11px] font-mono tnum whitespace-nowrap z-10">
+                        案头 {railWidth}px
+                      </span>
+                    )}
+                  </div>
+
+                  <div
+                    style={{ width: railWidth }}
+                    className="shrink-0 min-h-0 flex flex-col"
+                  >
+                    <HomeDeskRail
+                      vault={vaultStatus}
+                      notes={notes}
+                      schedules={schedules}
+                      scheduleRuns={scheduleRuns}
+                      trips={tripsList}
+                      runningScheduleId={runningScheduleId}
+                      compact={railWidth < 400}
+                      onQuickAddNote={quickAddHomeNote}
+                      onToggleNote={toggleNoteVisible}
+                      onRunSchedule={handleRunScheduleFromHome}
+                      onSelectScene={setScene}
+                      onOpenSettings={openSettings}
+                      onPickPrompt={(prompt) => {
+                        setAskInput(prompt);
+                      }}
+                    />
+                  </div>
+                </>
+              )}
+
+              {/* Narrow windows: rail turns into a right-hand drawer */}
+              {isNarrow && railDrawerOpen && (
+                <div className="fixed inset-0 z-40 flex justify-end">
+                  <div
+                    className="flex-1 bg-[#2b2620]/25"
+                    onClick={() => setRailDrawerOpen(false)}
+                  />
+                  <div className="w-[min(424px,88vw)] h-full p-4 bg-[var(--bg-page)] shadow-[var(--sh-2)] flex flex-col gap-3">
+                    <div className="flex items-center justify-between shrink-0">
+                      <span className="text-[13px] font-semibold text-[var(--ink)]">案头</span>
+                      <button
+                        type="button"
+                        onClick={() => setRailDrawerOpen(false)}
+                        className="h-[28px] px-2.5 rounded-[var(--r-ctl)] bg-[var(--bg-sunken)] hover:bg-[var(--accent-soft)] text-[12px] text-[var(--ink-2)] hover:text-[var(--accent-ink)] cursor-pointer transition-colors"
+                      >
+                        收起
+                      </button>
+                    </div>
+                    <HomeDeskRail
+                      vault={vaultStatus}
+                      notes={notes}
+                      schedules={schedules}
+                      scheduleRuns={scheduleRuns}
+                      trips={tripsList}
+                      runningScheduleId={runningScheduleId}
+                      onQuickAddNote={quickAddHomeNote}
+                      onToggleNote={toggleNoteVisible}
+                      onRunSchedule={handleRunScheduleFromHome}
+                      onSelectScene={(s) => {
+                        setRailDrawerOpen(false);
+                        setScene(s);
+                      }}
+                      onOpenSettings={openSettings}
+                      onPickPrompt={(prompt) => {
+                        setRailDrawerOpen(false);
+                        setAskInput(prompt);
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

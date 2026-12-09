@@ -262,18 +262,18 @@ export function ComposerBar({
     : '未配置模型';
 
   return (
-    <div className="shrink-0 relative px-5 pt-2 pb-4 bg-gradient-to-b from-[#fffaf6]/0 via-[#fffaf6]/92 to-[#fffaf6] z-20">
+    <div className="shrink-0 relative px-5 pt-2 pb-4 z-20">
       <div className="relative w-full">
         {/* @ / Command Palette Popover */}
         {cmdOpen && filteredCmds.length > 0 && (
           <div
             role="listbox"
             aria-label="快捷指令面板"
-            className="absolute left-0 bottom-[calc(100%+8px)] w-[350px] max-w-full rounded-[14px] bg-white border border-[#e8e3d8] shadow-[0_12px_28px_rgba(48,44,37,0.10)] p-1.5 z-30"
+            className="absolute left-0 bottom-[calc(100%+8px)] w-[350px] max-w-full rounded-[var(--r-card)] bg-[var(--bg-panel)] shadow-[var(--sh-2)] p-1.5 z-30"
           >
-            <div className="flex items-center justify-between px-2.5 pt-0.5 pb-1.5 text-[11px] text-[#969081]">
+            <div className="flex items-center justify-between px-2.5 pt-0.5 pb-1.5 text-[11px] text-[var(--ink-3)]">
               <span>快捷指令与意图</span>
-              <span className="font-mono text-[10.5px]">↑↓ · Enter · Esc</span>
+              <span className="font-mono text-[11px]">↑↓ · Enter · Esc</span>
             </div>
             <div className="space-y-0.5 max-h-[250px] overflow-y-auto">
               {filteredCmds.map((cmd, idx) => {
@@ -285,17 +285,17 @@ export function ComposerBar({
                     role="option"
                     aria-selected={selected}
                     onMouseDown={(e) => { e.preventDefault(); applyCommand(cmd); }}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-left transition-colors cursor-pointer ${
-                      selected ? 'bg-[#fff3e6]' : 'hover:bg-[#fffaf2]'
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[var(--r-ctl)] text-left transition-colors cursor-pointer ${
+                      selected ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-sunken)]'
                     }`}
                   >
                     <span className="flex items-center gap-2 min-w-0">
-                      <span className="text-[11px] font-semibold text-[#d97630] px-1.5 py-0.5 rounded-[5px] bg-[#fff3e6] shrink-0 font-mono">
+                      <span className="text-[11px] font-semibold text-[var(--accent-ink)] px-1.5 py-0.5 rounded-[var(--r-ctl)] bg-[var(--accent-soft)] shrink-0 font-mono">
                         {cmd.badgeText}
                       </span>
-                      <span className="text-[12.5px] text-[#302c25] truncate">{cmd.desc}</span>
+                      <span className="text-[12.5px] text-[var(--ink)] truncate">{cmd.desc}</span>
                     </span>
-                    <span className="text-[10.5px] text-[#999999] shrink-0 font-mono">Enter</span>
+                    <span className="text-[11px] text-[var(--ink-3)] shrink-0 font-mono">Enter</span>
                   </button>
                 );
               })}
@@ -303,9 +303,9 @@ export function ComposerBar({
           </div>
         )}
 
-        {/* Warm Intent Suggestion Row */}
+        {/* Intent Row */}
         <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
-          <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="显式意图模式">
+          <div className="flex items-center gap-1 flex-wrap" role="group" aria-label="显式意图模式">
             {INTENT_ORDER.map((key) => {
               const active = intent === key;
               return (
@@ -314,10 +314,10 @@ export function ComposerBar({
                   type="button"
                   data-intent={key}
                   onClick={() => onIntentChange(key)}
-                  className={`inline-flex items-center h-[27px] px-2.5 rounded-[8px] text-[12px] border transition-all cursor-pointer ${
+                  className={`inline-flex items-center h-[27px] px-2.5 rounded-[var(--r-ctl)] text-[12px] transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[#fff3e6] text-[#d97630] border-[#f2d0b1] font-semibold'
-                      : 'bg-white/85 text-[#6f685c] border-[#e7e1d8] hover:bg-white hover:border-[#ff9955]/60 hover:text-[#302c25]'
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)] font-semibold'
+                      : 'text-[var(--ink-3)] hover:text-[var(--ink)] hover:bg-[var(--bg-sunken)]'
                   }`}
                 >
                   {INTENT_META[key].label}
@@ -326,35 +326,35 @@ export function ComposerBar({
             })}
           </div>
 
-          <div className="flex items-center gap-2 text-[11.5px] text-[#969081]">
+          <div className="flex items-center gap-2 text-[11px] text-[var(--ink-3)]">
             {intent === 'oa' && (
               <button
                 type="button"
                 onClick={onOpenWechat}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-[#fff3e6] hover:bg-[#ffe7cf] text-[#d97630] font-medium cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--r-ctl)] bg-[var(--accent-soft)] hover:bg-[#fbe6d5] text-[var(--accent-ink)] font-medium cursor-pointer"
               >
                 <span>去微信中心</span>
                 <ArrowRight className="w-3 h-3" />
               </button>
             )}
-            <span className="font-mono text-[11px]">Alt+Q 灵动岛</span>
+            <span className="font-mono">Alt+Q 灵动岛</span>
           </div>
         </div>
 
         {imageHint && (
-          <div className="mb-2 px-3 py-1.5 rounded-[9px] bg-amber-50 border border-amber-200 text-[11.5px] text-amber-800">
+          <div className="mb-2 px-3 py-1.5 rounded-[var(--r-ctl)] bg-[var(--accent-soft)] text-[12px] text-[var(--accent-ink)]">
             {imageHint}
           </div>
         )}
 
-        {/* Warm Rounded White Input Bar (Juice-1 Direction 1 signature) */}
+        {/* Input Card */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             if (cmdOpen) return;
             void onSubmit();
           }}
-          className="rounded-[15px] bg-white/95 border border-[#ebe3d6] focus-within:border-[#ff9955]/70 shadow-[0_4px_16px_rgba(48,44,37,0.04)] px-3.5 pt-2.5 pb-2 flex flex-col gap-2 transition-colors"
+          className="rounded-[var(--r-card)] bg-[var(--bg-panel)] shadow-[var(--sh-1)] focus-within:shadow-[var(--sh-2)] px-3.5 pt-2.5 pb-2 flex flex-col gap-2 transition-shadow"
         >
           <input
             ref={imageInputRef}
@@ -371,26 +371,26 @@ export function ComposerBar({
           />
 
           {attachedImages.length > 0 && (
-            <div className="p-2 rounded-[10px] bg-[#fffaf2] border border-[#eee8dc] space-y-1.5">
+            <div className="p-2 rounded-[var(--r-card)] bg-[var(--bg-sunken)] space-y-1.5">
               <div className="flex items-center gap-2 flex-wrap">
                 {attachedImages.map((im) => (
-                  <div key={im.id} className="flex items-center gap-2 rounded-[8px] bg-white border border-[#eee8dc] p-1 pr-1.5 text-[11px]">
+                  <div key={im.id} className="flex items-center gap-2 rounded-[var(--r-ctl)] bg-[var(--bg-panel)] p-1 pr-1.5 text-[11px]">
                     <img src={im.dataUrl} alt={im.name} className="w-9 h-9 rounded-[5px] object-cover shrink-0" />
                     <div className="min-w-0 max-w-[140px]">
-                      <div className="font-medium text-[#302c25] truncate">{im.name}</div>
-                      <div className="text-[10px] text-[#969081] font-mono tnum">{im.width}×{im.height} · {im.sizeKb}KB</div>
+                      <div className="font-medium text-[var(--ink)] truncate">{im.name}</div>
+                      <div className="text-[11px] text-[var(--ink-3)] font-mono tnum">{im.width}×{im.height} · {im.sizeKb}KB</div>
                     </div>
-                    <button type="button" onClick={() => onRemoveImage(im.id)} className="p-1 text-[#999999] hover:text-rose-600 cursor-pointer" title="移除图片">
+                    <button type="button" onClick={() => onRemoveImage(im.id)} className="p-1 text-[var(--ink-3)] hover:text-rose-600 cursor-pointer" title="移除图片">
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 ))}
               </div>
-              <div className="text-[11.5px]">
+              <div className="text-[12px]">
                 {status?.visionSupported ? (
-                  <span className="text-[#2f7d46] font-medium">将自动路由识图模型：{status.visionModel}</span>
+                  <span className="text-[var(--ok)] font-medium">将自动路由识图模型：{status.visionModel}</span>
                 ) : (
-                  <span className="text-[#d97630]">
+                  <span className="text-[var(--accent-ink)]">
                     当前主力模型不支持识图，
                     <button type="button" onClick={() => onOpenSettings('models')} className="underline font-semibold ml-0.5 cursor-pointer">
                       点此配置多模态模型
@@ -414,7 +414,7 @@ export function ComposerBar({
             onKeyDown={handleKeyDown}
             onPaste={(e) => void handlePaste(e)}
             placeholder={placeholder}
-            className="w-full min-h-[34px] max-h-[124px] resize-none border-0 outline-none bg-transparent text-[14px] leading-[1.5] text-[#302c25] placeholder:text-[#999999] overflow-y-auto"
+            className="w-full min-h-[34px] max-h-[124px] resize-none border-0 outline-none bg-transparent text-[15px] leading-[1.5] text-[var(--ink)] placeholder:text-[var(--ink-3)] overflow-y-auto"
           />
 
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -423,10 +423,10 @@ export function ComposerBar({
                 type="button"
                 onClick={() => imageInputRef.current?.click()}
                 title="上传图片识图（或 Ctrl+V 粘贴截图）"
-                className={`inline-flex items-center justify-center w-[28px] h-[28px] rounded-[8px] transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center w-[30px] h-[30px] rounded-[var(--r-ctl)] transition-colors cursor-pointer ${
                   attachedImages.length > 0
-                    ? 'bg-[#fff3e6] text-[#eb7f33]'
-                    : 'text-[#9a9489] hover:bg-[#f6f1e7] hover:text-[#302c25]'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                    : 'bg-[var(--bg-sunken)] text-[var(--ink-3)] hover:text-[var(--ink)]'
                 }`}
               >
                 <ImagePlus className="w-4 h-4" />
@@ -435,7 +435,7 @@ export function ComposerBar({
                 type="button"
                 onClick={() => triggerCharButton('@')}
                 title="意图指令 (@)"
-                className="inline-flex items-center justify-center w-[28px] h-[28px] rounded-[8px] text-[#9a9489] hover:bg-[#f6f1e7] hover:text-[#302c25] text-[12px] font-mono font-semibold cursor-pointer"
+                className="inline-flex items-center justify-center w-[30px] h-[30px] rounded-[var(--r-ctl)] bg-[var(--bg-sunken)] text-[var(--ink-3)] hover:text-[var(--ink)] text-[12px] font-mono font-semibold cursor-pointer"
               >
                 @
               </button>
@@ -443,7 +443,7 @@ export function ComposerBar({
                 type="button"
                 onClick={() => triggerCharButton('/')}
                 title="快捷命令 (/)"
-                className="inline-flex items-center justify-center w-[28px] h-[28px] rounded-[8px] text-[#9a9489] hover:bg-[#f6f1e7] hover:text-[#302c25] text-[12px] font-mono font-semibold cursor-pointer"
+                className="inline-flex items-center justify-center w-[30px] h-[30px] rounded-[var(--r-ctl)] bg-[var(--bg-sunken)] text-[var(--ink-3)] hover:text-[var(--ink)] text-[12px] font-mono font-semibold cursor-pointer"
               >
                 /
               </button>
@@ -454,17 +454,17 @@ export function ComposerBar({
                 <button
                   type="button"
                   onClick={() => setModelMenuOpen((v) => !v)}
-                  className={`inline-flex items-center gap-1 h-[26px] px-2.5 rounded-[8px] text-[11.5px] font-medium max-w-[180px] transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1 h-[30px] px-2.5 rounded-[var(--r-ctl)] text-[12px] font-medium max-w-[180px] transition-colors cursor-pointer ${
                     modelMenuOpen
-                      ? 'bg-[#fff3e6] text-[#d97630] ring-1 ring-[#f2d0b1]'
-                      : 'bg-[#f6f1e7] hover:bg-[#fff3e6] text-[#6f685c] hover:text-[#d97630]'
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                      : 'bg-[var(--bg-sunken)] hover:bg-[var(--accent-soft)] text-[var(--ink-2)] hover:text-[var(--accent-ink)]'
                   }`}
                   title={`点击下拉切换模型：${modelLabel}`}
                   aria-expanded={modelMenuOpen}
                   aria-haspopup="listbox"
                 >
                   {switchingModelKey ? (
-                    <Loader2 className="w-3 h-3 animate-spin shrink-0 text-[#d97630]" />
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0 text-[var(--accent)]" />
                   ) : null}
                   <span className="truncate">{modelLabel}</span>
                   <ChevronDown
@@ -478,16 +478,16 @@ export function ComposerBar({
                   <div
                     role="listbox"
                     aria-label="快速切换当前模型"
-                    className="absolute bottom-full right-0 mb-2 w-[272px] rounded-[14px] border border-[#e5dfd5] bg-white shadow-[0_14px_34px_rgba(48,44,37,0.14)] p-1.5 z-40"
+                    className="absolute bottom-full right-0 mb-2 w-[272px] rounded-[var(--r-card)] bg-[var(--bg-panel)] shadow-[var(--sh-2)] p-1.5 z-40"
                   >
-                    <div className="px-2.5 py-1 text-[10.5px] font-semibold text-[#969081] flex items-center justify-between">
+                    <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-3)] flex items-center justify-between">
                       <span>一键切换当前主力模型</span>
                       <span className="font-mono tnum">{modelOptions.length} 个可用</span>
                     </div>
 
                     <div className="max-h-[240px] overflow-y-auto space-y-0.5 py-0.5">
                       {modelOptions.length === 0 ? (
-                        <div className="px-2.5 py-3 text-[11.5px] text-[#969081] text-center">
+                        <div className="px-2.5 py-3 text-[12px] text-[var(--ink-3)] text-center">
                           暂未配置模型，请点下方添加
                         </div>
                       ) : (
@@ -504,31 +504,31 @@ export function ComposerBar({
                               aria-selected={isActive}
                               disabled={Boolean(switchingModelKey)}
                               onClick={() => void handlePickModel(opt)}
-                              className={`w-full text-left px-2.5 py-2 rounded-[10px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                              className={`w-full text-left px-2.5 py-2 rounded-[var(--r-ctl)] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                                 isActive
-                                  ? 'bg-[#fff3e6] text-[#d97630]'
-                                  : 'text-[#302c25] hover:bg-[#fffaf6]'
+                                  ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                                  : 'text-[var(--ink)] hover:bg-[var(--bg-sunken)]'
                               }`}
                             >
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5">
                                   <span className="text-[12.5px] font-semibold truncate">{opt.model}</span>
                                   {opt.vision && (
-                                    <span className="inline-flex items-center gap-0.5 text-[9.5px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 shrink-0">
+                                    <span className="inline-flex items-center gap-0.5 text-[11px] px-1.5 py-0.5 rounded bg-[var(--ok-soft)] text-[var(--ok)] shrink-0">
                                       <Eye className="w-2.5 h-2.5" />
                                       识图
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[10.5px] text-[#8c8578] truncate">
+                                <div className="text-[11px] text-[var(--ink-3)] truncate">
                                   {opt.providerName}
                                   {opt.isFallback ? ' · 备用模型' : ''}
                                 </div>
                               </div>
                               {isSwitching ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97630] shrink-0" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)] shrink-0" />
                               ) : isActive ? (
-                                <Check className="w-3.5 h-3.5 text-[#d97630] shrink-0" />
+                                <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
                               ) : null}
                             </button>
                           );
@@ -536,14 +536,14 @@ export function ComposerBar({
                       )}
                     </div>
 
-                    <div className="border-t border-[#f1ecdf] mt-1 pt-1">
+                    <div className="border-t border-[var(--line)] mt-1 pt-1">
                       <button
                         type="button"
                         onClick={() => {
                           setModelMenuOpen(false);
                           onOpenSettings('models');
                         }}
-                        className="w-full px-2.5 py-1.5 rounded-[9px] text-left text-[11.5px] text-[#6f685c] hover:text-[#302c25] hover:bg-[#fffaf6] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        className="w-full px-2.5 py-1.5 rounded-[var(--r-ctl)] text-left text-[12px] text-[var(--ink-2)] hover:text-[var(--ink)] hover:bg-[var(--bg-sunken)] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                       >
                         <Settings2 className="w-3.5 h-3.5" />
                         <span>管理模型与密钥…</span>
@@ -557,7 +557,7 @@ export function ComposerBar({
                 <button
                   type="button"
                   onClick={onStop}
-                  className="inline-flex items-center gap-1 h-[32px] px-3 rounded-full bg-[#302c25] hover:bg-[#494338] text-white text-[12px] font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1 h-[34px] px-3 rounded-full bg-[var(--ink)] hover:bg-[#494338] text-white text-[12px] font-medium cursor-pointer"
                   title="停止生成"
                 >
                   <Square className="w-2.5 h-2.5 fill-current" />
@@ -566,7 +566,7 @@ export function ComposerBar({
               ) : (
                 <button
                   type="submit"
-                  className="w-[32px] h-[32px] rounded-full bg-[#ff9955] hover:bg-[#eb7f33] text-white inline-flex items-center justify-center shadow-[0_2px_8px_rgba(255,153,85,0.35)] transition-transform hover:scale-105 cursor-pointer"
+                  className="w-[34px] h-[34px] rounded-full bg-[var(--accent)] hover:bg-[var(--accent-ink)] text-white inline-flex items-center justify-center shadow-[0_6px_14px_-6px_var(--accent)] transition-transform hover:scale-105 cursor-pointer"
                   title="发送（Enter）"
                   aria-label="发送"
                 >

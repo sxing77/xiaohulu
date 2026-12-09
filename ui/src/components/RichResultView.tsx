@@ -370,59 +370,84 @@ function MarkdownCodeBlock({ children }: { children?: React.ReactNode }) {
   };
 
   return (
-    <div className="my-2.5 max-w-full rounded-xl border border-[#e8e3d8] bg-[#faf6ee] overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1 bg-[#f3ede2] border-b border-[#e8e3d8] text-[10.5px] text-[#8c8578]">
+    <div className="my-2.5 max-w-full rounded-[var(--r-card)] bg-[var(--bg-sunken)] overflow-hidden">
+      <div className="flex items-center justify-between px-3 py-1.5 bg-[#ece4d6] text-[11px] text-[var(--ink-3)]">
         <span className="font-mono uppercase tracking-wider">{lang || 'code'}</span>
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1 hover:text-[#302c25] cursor-pointer transition-colors"
+          className="inline-flex items-center gap-1 hover:text-[var(--ink)] cursor-pointer transition-colors"
         >
-          {copied ? <Check className="w-3 h-3 text-[#2f7d46]" /> : <Copy className="w-3 h-3" />}
+          {copied ? <Check className="w-3 h-3 text-[var(--ok)]" /> : <Copy className="w-3 h-3" />}
           <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
-      <pre className="p-3 overflow-x-auto font-mono text-[11.5px] leading-[1.6] text-[#302c25]">
+      <pre className="p-3 overflow-x-auto font-mono text-[11.5px] leading-[1.6] text-[var(--ink)]">
         {children}
       </pre>
     </div>
   );
 }
 
-function MarkdownProse({ content, compact }: { content: string; compact?: boolean }) {
+function MarkdownProse({
+  content,
+  compact,
+  comfortable,
+}: {
+  content: string;
+  compact?: boolean;
+  comfortable?: boolean;
+}) {
   const normalized = useMemo(() => normalizeMarkdownForRender(content), [content]);
+  const roomy = comfortable && !compact;
 
   return (
     <div
       className={
         compact
-          ? 'min-w-0 max-w-full text-[12px] leading-[1.68] text-[#6f685c]'
-          : 'min-w-0 max-w-full text-[13.5px] leading-[1.75] text-[#302c25]'
+          ? 'min-w-0 max-w-full text-[12px] leading-[1.68] text-[var(--ink-2)]'
+          : roomy
+            ? 'min-w-0 max-w-full text-[15px] leading-[1.72] text-[var(--ink)]'
+            : 'min-w-0 max-w-full text-[13.5px] leading-[1.75] text-[var(--ink)]'
       }
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkBreaks]}
         components={{
           h1: ({ children }) => (
-            <h1 className="text-[15.5px] font-bold text-[#302c25] mt-3.5 mb-2 first:mt-0 break-words">{children}</h1>
+            <h1
+              className={`${roomy ? 'text-[19px]' : 'text-[15.5px]'} font-bold text-[var(--ink)] mt-3.5 mb-2 first:mt-0 break-words`}
+            >
+              {children}
+            </h1>
           ),
           h2: ({ children }) => (
-            <h2 className="text-[14px] font-bold text-[#302c25] mt-3.5 mb-1.5 first:mt-0 flex items-center gap-1.5 break-words">
-              <span className="w-1 h-3.5 rounded-full bg-[#ff9955] inline-block shrink-0" />
+            <h2
+              className={`${roomy ? 'text-[17px]' : 'text-[14px]'} font-bold text-[var(--ink)] mt-3.5 mb-1.5 first:mt-0 flex items-center gap-1.5 break-words`}
+            >
+              <span className="w-1 h-3.5 rounded-full bg-[var(--accent)] inline-block shrink-0" />
               <span className="min-w-0">{children}</span>
             </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="text-[13px] font-bold text-[#302c25] mt-3 mb-1 first:mt-0 break-words">{children}</h3>
+            <h3
+              className={`${roomy ? 'text-[15.5px]' : 'text-[13px]'} font-bold text-[var(--ink)] mt-3 mb-1 first:mt-0 break-words`}
+            >
+              {children}
+            </h3>
           ),
           h4: ({ children }) => (
-            <h4 className="text-[12.5px] font-semibold text-[#453f35] mt-2.5 mb-1 first:mt-0 break-words">{children}</h4>
+            <h4
+              className={`${roomy ? 'text-[14.5px]' : 'text-[12.5px]'} font-semibold text-[var(--ink)] mt-2.5 mb-1 first:mt-0 break-words`}
+            >
+              {children}
+            </h4>
           ),
           h5: ({ children }) => (
-            <h5 className="text-[12px] font-semibold text-[#6f685c] mt-2 mb-0.5 first:mt-0 break-words">{children}</h5>
+            <h5 className="text-[12px] font-semibold text-[var(--ink-2)] mt-2 mb-0.5 first:mt-0 break-words">{children}</h5>
           ),
           h6: ({ children }) => (
-            <h6 className="text-[11.5px] font-semibold text-[#8c8578] mt-2 mb-0.5 first:mt-0 break-words">{children}</h6>
+            <h6 className="text-[11.5px] font-semibold text-[var(--ink-3)] mt-2 mb-0.5 first:mt-0 break-words">{children}</h6>
           ),
           p: ({ children }) => {
             const text = extractText(children).trim();
@@ -433,14 +458,14 @@ function MarkdownProse({ content, compact }: { content: string; compact?: boolea
               </p>
             );
           },
-          strong: ({ children }) => <strong className="font-semibold text-[#302c25]">{children}</strong>,
-          em: ({ children }) => <em className="italic text-[#6f685c]">{children}</em>,
-          del: ({ children }) => <del className="line-through text-[#969081]">{children}</del>,
+          strong: ({ children }) => <strong className="font-semibold text-[var(--ink)]">{children}</strong>,
+          em: ({ children }) => <em className="italic text-[var(--ink-2)]">{children}</em>,
+          del: ({ children }) => <del className="line-through text-[var(--ink-3)]">{children}</del>,
           ul: ({ children }) => (
-            <ul className="list-disc pl-4.5 mb-2.5 last:mb-0 space-y-1 marker:text-[#ff9955]">{children}</ul>
+            <ul className="list-disc pl-4.5 mb-2.5 last:mb-0 space-y-1 marker:text-[var(--accent)]">{children}</ul>
           ),
           ol: ({ children }) => (
-            <ol className="list-decimal pl-4.5 mb-2.5 last:mb-0 space-y-1 marker:text-[#ff9955] marker:font-semibold">
+            <ol className="list-decimal pl-4.5 mb-2.5 last:mb-0 space-y-1 marker:text-[var(--accent)] marker:font-semibold">
               {children}
             </ol>
           ),
@@ -451,31 +476,33 @@ function MarkdownProse({ content, compact }: { content: string; compact?: boolea
                 type="checkbox"
                 checked={Boolean(checked)}
                 readOnly
-                className="mr-1.5 align-middle accent-[#ff9955] pointer-events-none"
+                className="mr-1.5 align-middle accent-[var(--accent)] pointer-events-none"
               />
             ) : null,
           blockquote: ({ children }) => (
-            <blockquote className="my-2.5 px-3.5 py-2 rounded-r-xl bg-[#fffaf2] border-l-[3px] border-[#ff9955] text-[#6f685c] text-[12.5px] leading-[1.65] break-words">
+            <blockquote className="my-2.5 px-3.5 py-2 rounded-r-[var(--r-ctl)] bg-[var(--bg-sunken)] border-l-[3px] border-[var(--accent)] text-[var(--ink-2)] text-[12.5px] leading-[1.65] break-words">
               {children}
             </blockquote>
           ),
-          hr: () => <hr className="my-3 border-[#eee8dc]" />,
+          hr: () => <hr className="my-3 border-[var(--line)]" />,
           table: ({ children }) => (
-            <div className="my-2.5 max-w-full overflow-x-auto rounded-xl border border-[#e8e3d8] bg-white">
+            <div className="my-2.5 max-w-full overflow-x-auto rounded-[var(--r-card)] bg-[var(--bg-panel)] shadow-[var(--sh-ctl)]">
               <table className="w-full text-[12px] border-collapse text-left">{children}</table>
             </div>
           ),
-          thead: ({ children }) => <thead className="bg-[#faf6ee] text-[#302c25] font-semibold">{children}</thead>,
+          thead: ({ children }) => (
+            <thead className="bg-[var(--bg-sunken)] text-[var(--ink)] font-semibold">{children}</thead>
+          ),
           th: ({ children }) => (
-            <th className="px-2.5 py-1.5 border-b border-[#e8e3d8] whitespace-nowrap">{children}</th>
+            <th className="px-2.5 py-1.5 border-b border-[var(--line)] whitespace-nowrap">{children}</th>
           ),
           td: ({ children }) => {
             const text = extractText(children).trim();
             const shortKey = text.length > 0 && text.length <= 10;
             return (
               <td
-                className={`px-2.5 py-1.5 border-b border-[#f1ecdf] align-top ${
-                  shortKey ? 'first:whitespace-nowrap first:font-medium first:text-[#302c25] break-words' : 'break-words'
+                className={`px-2.5 py-1.5 border-b border-[var(--line)] align-top ${
+                  shortKey ? 'first:whitespace-nowrap first:font-medium first:text-[var(--ink)] break-words' : 'break-words'
                 }`}
               >
                 {children}
@@ -487,13 +514,13 @@ function MarkdownProse({ content, compact }: { content: string; compact?: boolea
             const isBlock = Boolean(className);
             if (isBlock) {
               return (
-                <code className="font-mono text-[11.5px] text-[#302c25] whitespace-pre">
+                <code className="font-mono text-[11.5px] text-[var(--ink)] whitespace-pre">
                   {children}
                 </code>
               );
             }
             return (
-              <code className="px-1.5 py-0.5 rounded bg-[#f4efe6] text-[#d97630] font-mono text-[11.5px] break-words [pre_&]:bg-transparent [pre_&]:p-0 [pre_&]:text-[#302c25] [pre_&]:rounded-none [pre_&]:whitespace-pre">
+              <code className="px-1.5 py-0.5 rounded-[5px] bg-[var(--bg-sunken)] text-[var(--accent-ink)] font-mono text-[11.5px] break-words [pre_&]:bg-transparent [pre_&]:p-0 [pre_&]:text-[var(--ink)] [pre_&]:rounded-none [pre_&]:whitespace-pre">
                 {children}
               </code>
             );
@@ -507,7 +534,7 @@ function MarkdownProse({ content, compact }: { content: string; compact?: boolea
                 e.stopPropagation();
                 if (href) void api.openExternal(href);
               }}
-              className="text-[#d97630] underline decoration-[#f2d0b1] hover:decoration-[#ff9955] underline-offset-2 cursor-pointer break-all"
+              className="text-[var(--accent-ink)] underline decoration-[#f0c9a8] hover:decoration-[var(--accent)] underline-offset-2 cursor-pointer break-all"
             >
               {children}
             </a>
@@ -525,9 +552,16 @@ interface RichResultViewProps {
   structuredData?: unknown;
   streaming?: boolean;
   statusText?: string;
+  comfortable?: boolean;
 }
 
-export function RichResultView({ answer, structuredData, streaming, statusText }: RichResultViewProps) {
+export function RichResultView({
+  answer,
+  structuredData,
+  streaming,
+  statusText,
+  comfortable,
+}: RichResultViewProps) {
   const hasWeather = isWeatherData(structuredData);
   const hasNews = isNewsData(structuredData);
 
@@ -541,17 +575,17 @@ export function RichResultView({ answer, structuredData, streaming, statusText }
         <div
           className={
             hasWeather || hasNews
-              ? 'px-3 py-2.5 rounded-xl bg-[#fffaf2] border border-[#f2d0b1] break-words min-w-0'
+              ? 'px-3 py-2.5 rounded-[var(--r-card)] bg-[var(--bg-sunken)] break-words min-w-0'
               : 'break-words min-w-0'
           }
         >
           {answer ? (
-            <MarkdownProse content={answer} compact={hasWeather || hasNews} />
+            <MarkdownProse content={answer} compact={hasWeather || hasNews} comfortable={comfortable} />
           ) : (
-            <span className="text-[12.5px] text-[#6f685c]">{statusText || '正在生成回答…'}</span>
+            <span className="text-[12.5px] text-[var(--ink-2)]">{statusText || '正在生成回答…'}</span>
           )}
           {streaming && (
-            <span className="inline-block w-[6px] h-[14px] bg-[#ff9955] align-middle ml-1 animate-pulse rounded-[1px]" />
+            <span className="inline-block w-[6px] h-[14px] bg-[var(--accent)] align-middle ml-1 animate-pulse rounded-[1px]" />
           )}
         </div>
       )}

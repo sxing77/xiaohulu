@@ -6,34 +6,33 @@
 }
 
 :root {
-  /* Juice-1 Direction 1 — 「晨光暖伴」 Warm Apricot Cream & Espresso Design System */
-  --bg-cream: #fffae9;
-  --panel-desk: #fffaf2;
-  --surface-white: #ffffff;
-  --surface-bubble: #fffaf6;
-  --surface-stage-top: #fff9e8;
-  --surface-stage-bottom: #fff8f1;
+  /* 方向 A「晨光」：4 档底色 · 3 档文字 · 1 个强调色 · 3 档圆角 · 3 档阴影 */
+  --bg-page: #f7f2e8;
+  --bg-stage: #fffdf8;
+  --bg-panel: #ffffff;
+  --bg-sunken: #f3ede2;
+  --line: #e9e1d2;
 
-  --ink-primary: #302c25;
-  --ink-dark: #333333;
-  --ink-sub: #8c8578;
-  --ink-muted: #969081;
-  --ink-light: #999999;
-  --ink-sec: #6f685c;
+  --ink: #2b2620;
+  --ink-2: #5c5448;
+  --ink-3: #7d7466;
 
-  --accent-orange: #ff9955;
-  --accent-orange-deep: #eb7f33;
-  --accent-tab: #d97630;
-  --accent-summary: #c97f42;
+  --accent: #e9793a;
+  --accent-ink: #b4541c;
+  --accent-soft: #fdf1e6;
+  --bubble-me: #fbead9;
 
-  --border-desk: #e8e3d8;
-  --border-card: #e5dfd5;
-  --border-soft: #eee8dc;
-  --ctrl-track: #f1ecdf;
-  --ctrl-disc: #f6f1e7;
+  --ok: #2f7d4f;
+  --ok-soft: #e8f4ec;
+  --wx: #3d7dff;
 
-  --shadow-card: 0 8px 24px rgba(48, 44, 37, 0.04);
-  --shadow-float: 0 12px 28px rgba(48, 44, 37, 0.06);
+  --r-panel: 20px;
+  --r-card: 14px;
+  --r-ctl: 9px;
+
+  --sh-1: 0 1px 2px rgba(43, 38, 32, 0.05), 0 10px 24px -14px rgba(43, 38, 32, 0.22);
+  --sh-2: 0 2px 4px rgba(43, 38, 32, 0.06), 0 18px 40px -18px rgba(43, 38, 32, 0.28);
+  --sh-ctl: 0 1px 2px rgba(43, 38, 32, 0.08);
 }
 
 * {
@@ -41,8 +40,8 @@
 }
 
 ::selection {
-  background: #ffe6cc;
-  color: #302c25;
+  background: #fbead9;
+  color: var(--ink);
 }
 
 html,
@@ -54,7 +53,7 @@ body,
   padding: 0;
   background: transparent;
   font-family: var(--font-sans);
-  color: var(--ink-primary);
+  color: var(--ink);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -64,9 +63,9 @@ body,
 
 .warm-desk-bg {
   background:
-    radial-gradient(circle at 18% 8%, rgba(255, 226, 184, 0.34) 0%, transparent 42%),
-    radial-gradient(circle at 84% 12%, rgba(255, 236, 204, 0.28) 0%, transparent 38%),
-    #fffaf2;
+    radial-gradient(circle at 18% 8%, rgba(255, 226, 184, 0.3) 0%, transparent 42%),
+    radial-gradient(circle at 84% 12%, rgba(255, 236, 204, 0.24) 0%, transparent 38%),
+    var(--bg-page);
 }
 
 /* Warm quiet desktop scrollbars */
@@ -78,9 +77,9 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(140, 133, 120, 0.24);
+  background: rgba(125, 116, 102, 0.24);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(140, 133, 120, 0.42);
+  background: rgba(125, 116, 102, 0.42);
 }
