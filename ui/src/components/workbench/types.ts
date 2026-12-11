@@ -8,6 +8,7 @@ export type SettingsTab = 'models' | 'mcp' | 'skills' | 'cron';
 export interface ChatTurn {
   id: string;
   digestId?: string;
+  createdAt?: number;
   time: string;
   question: string;
   shortSummary?: string;

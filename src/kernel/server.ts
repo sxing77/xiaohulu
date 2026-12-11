@@ -615,7 +615,9 @@ async function main() {
           images?: string[];
           imageName?: string;
           intent?: AskIntent;
+          source?: string;
         }>(req);
+        const fromIsland = body.source === 'island';
         const images = Array.isArray(body.images)
           ? body.images.filter((s): s is string => typeof s === 'string' && s.startsWith('data:image/')).slice(0, 4)
           : [];
@@ -648,11 +650,14 @@ async function main() {
             },
             images,
           );
-          if (response.result.answer && response.route !== 'fallback') {
+          if (response.result.answer && (fromIsland || response.route !== 'fallback')) {
             void dailyDigestStore.recordIfValuable(raw, response.result.answer, response.route, kernel.llmClient, {
               hasImage: images.length > 0,
               imageName: body.imageName,
+              force: fromIsland,
             });
+          }
+          if (response.result.answer && response.route !== 'fallback') {
             void wechatStore.captureFromAgentResponse(raw, response.result.data, mcpBridge, kernel.llmClient);
           }
         } catch (err) {

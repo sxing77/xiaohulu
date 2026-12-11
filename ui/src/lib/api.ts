@@ -636,7 +636,7 @@ export const api = {
     utterance: string,
     contextText: string | undefined,
     onEvent: (ev: StreamEvent) => void,
-    media?: { images?: string[]; imageName?: string; intent?: AskIntent; signal?: AbortSignal },
+    media?: { images?: string[]; imageName?: string; intent?: AskIntent; signal?: AbortSignal; source?: 'island' | 'workbench' },
     intent?: AskIntent,
   ): Promise<KernelResponse | null> {
     const resolvedIntent = intent ?? media?.intent;
@@ -649,6 +649,7 @@ export const api = {
         images: media?.images,
         imageName: media?.imageName,
         intent: resolvedIntent,
+        source: media?.source,
       }),
       signal: media?.signal,
     });

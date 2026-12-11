@@ -249,7 +249,7 @@ export function IslandView() {
             });
           }
         },
-        img ? { images: [img.dataUrl], imageName: img.name } : undefined,
+        img ? { images: [img.dataUrl], imageName: img.name, source: 'island' as const } : { source: 'island' as const },
       );
 
       const brief = finalResp?.result.answer

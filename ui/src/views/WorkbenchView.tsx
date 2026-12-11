@@ -84,7 +84,8 @@ export function WorkbenchView() {
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const autoFollowRef = useRef(true);
-  const hydratedDigestsRef = useRef(false);
+  const knownDigestIdsRef = useRef<Set<string>>(new Set());
+  const dismissedDigestIdsRef = useRef<Set<string>>(new Set());
   const askAbortRef = useRef<AbortController | null>(null);
   const imageHintTimerRef = useRef<number | null>(null);
 
@@ -107,11 +108,10 @@ export function WorkbenchView() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [st, nts, sch, dig, runsRes, vaultRes, tripsRes] = await Promise.all([
+      const [st, nts, sch, runsRes, vaultRes, tripsRes] = await Promise.all([
         api.status(),
         api.listNotes(),
         api.getSchedules(),
-        api.getTodayDigests(),
         api.getScheduleRuns().catch(() => ({ items: [] })),
         api.getWechatVaultStatus().catch(() => null),
         api.listTrips().catch(() => ({ items: [] })),
@@ -125,30 +125,74 @@ export function WorkbenchView() {
       setTripsList(tripsRes.items ?? []);
       setWechatCount(st.wechatCount ?? 0);
       setTripsCount(st.tripsCount ?? 0);
+    } catch {
+      /* backend starting */
+    }
+  }, []);
 
-      const digItems = dig.items ?? [];
-      if (!hydratedDigestsRef.current && digItems.length > 0) {
-        hydratedDigestsRef.current = true;
-        const chronological: ChatTurn[] = [...digItems].reverse().map((dg) => ({
-          id: dg.id,
-          digestId: dg.id,
-          time: dg.time,
-          question: dg.question,
-          shortSummary: dg.shortSummary,
-          answer: dg.answer,
-          streaming: false,
-          images: dg.hasImage ? [{ name: dg.imageName || '已识图' }] : undefined,
-        }));
-        setTurns((prev) => {
-          const existingIds = new Set(prev.map((x) => x.id));
-          const toPrepend = chronological.filter((c) => !existingIds.has(c.id));
-          return [...toPrepend, ...prev];
-        });
-        setCollapsedIds((prev) => {
-          const next = new Set(prev);
-          for (const c of chronological) next.add(c.id);
-          return next;
-        });
+  /**
+   * 今日精华是灵动岛与工作台共用的落点：灵动岛提问后卡片一关就没了，
+   * 所以这里持续把后端新增的问答并进对话流（首屏折叠，之后新到的直接展开）。
+   */
+  const syncDigests = useCallback(async () => {
+    try {
+      const dig = await api.getTodayDigests();
+      const items = dig.items ?? [];
+      if (items.length === 0) return;
+
+      const bootstrap = knownDigestIdsRef.current.size === 0;
+      const freshIds: string[] = [];
+      for (const dg of items) {
+        if (knownDigestIdsRef.current.has(dg.id)) continue;
+        knownDigestIdsRef.current.add(dg.id);
+        if (!dismissedDigestIdsRef.current.has(dg.id)) freshIds.push(dg.id);
+      }
+
+      setTurns((prev) => {
+        const next = prev.map((t) => ({ ...t }));
+        const claimed = new Set<string>();
+        let changed = false;
+        for (const dg of [...items].reverse()) {
+          if (dismissedDigestIdsRef.current.has(dg.id)) continue;
+          const linked = next.find((t) => t.digestId === dg.id);
+          if (linked) {
+            if (dg.shortSummary && linked.shortSummary !== dg.shortSummary) {
+              linked.shortSummary = dg.shortSummary;
+              changed = true;
+            }
+            continue;
+          }
+          const orphan = next.find(
+            (t) => !t.digestId && !t.streaming && t.question === dg.question && !claimed.has(t.id),
+          );
+          if (orphan) {
+            orphan.digestId = dg.id;
+            orphan.createdAt = dg.createdAt;
+            orphan.shortSummary = dg.shortSummary || orphan.shortSummary;
+            claimed.add(orphan.id);
+            changed = true;
+            continue;
+          }
+          next.push({
+            id: dg.id,
+            digestId: dg.id,
+            createdAt: dg.createdAt,
+            time: dg.time,
+            question: dg.question,
+            shortSummary: dg.shortSummary,
+            answer: dg.answer,
+            streaming: false,
+            images: dg.hasImage ? [{ name: dg.imageName || '已识图' }] : undefined,
+          });
+          claimed.add(dg.id);
+          changed = true;
+        }
+        if (!changed) return prev;
+        return next.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+      });
+
+      if (bootstrap && freshIds.length > 0) {
+        setCollapsedIds((prev) => new Set([...prev, ...freshIds]));
       }
     } catch {
       /* backend starting */
@@ -158,6 +202,24 @@ export function WorkbenchView() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    void syncDigests();
+    const pull = () => void syncDigests();
+    const onVisibility = () => {
+      if (!document.hidden) pull();
+    };
+    window.addEventListener('focus', pull);
+    document.addEventListener('visibilitychange', onVisibility);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) pull();
+    }, 15000);
+    return () => {
+      window.removeEventListener('focus', pull);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(timer);
+    };
+  }, [syncDigests]);
 
   // ── Right rail: narrow detection, persistence, drag-to-resize ────────────
   useEffect(() => {
@@ -244,6 +306,9 @@ export function WorkbenchView() {
 
   const handleArchiveClear = async () => {
     const out = await api.archiveClearDigests();
+    for (const t of turns) {
+      if (t.digestId) dismissedDigestIdsRef.current.add(t.digestId);
+    }
     setTurns([]);
     setCollapsedIds(new Set());
     setShowJumpBottom(false);
@@ -255,6 +320,7 @@ export function WorkbenchView() {
 
   const handleDeleteTurn = async (turn: ChatTurn) => {
     if (turn.digestId) {
+      dismissedDigestIdsRef.current.add(turn.digestId);
       void api.deleteDigest(turn.digestId).catch(() => {});
     }
     setTurns((prev) => prev.filter((x) => x.id !== turn.id));
@@ -330,6 +396,7 @@ export function WorkbenchView() {
     const turnId = `t_${Date.now()}`;
     const newTurn: ChatTurn = {
       id: turnId,
+      createdAt: Date.now(),
       time: nowHHMM(),
       question: displayQ,
       answer: '',

@@ -129,13 +129,17 @@ export class DailyDigestStore {
     answer: string,
     route: string,
     llm: LLMClient | null,
-    meta?: { hasImage?: boolean; imageName?: string },
+    meta?: { hasImage?: boolean; imageName?: string; force?: boolean },
   ): Promise<DailyDigestItem | null> {
     await this.rolloverIfNeeded();
     const q = question.trim();
     const a = answer.trim();
-    if (!q || !a || route === 'fallback') return null;
-    if ((!meta?.hasImage && q.length < 4) || a.length < 24 || TRIVIAL_RE.test(q)) return null;
+    if (!q || !a) return null;
+    // 灵动岛提问没有别的落点（关掉活卡片就没了），必须留痕，所以跳过价值过滤
+    if (!meta?.force) {
+      if (route === 'fallback') return null;
+      if ((!meta?.hasImage && q.length < 4) || a.length < 24 || TRIVIAL_RE.test(q)) return null;
+    }
 
     const now = new Date();
     const item: DailyDigestItem = {
