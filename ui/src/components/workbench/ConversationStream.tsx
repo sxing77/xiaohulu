@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { GourdIcon } from '../GourdIcon';
 import { RichResultView } from '../RichResultView';
-import { api, dedupeEvidence, type AskIntent, type StatusResponse } from '../../lib/api';
+import { api, dedupeEvidence, type AskIntent, type RecallItem, type StatusResponse } from '../../lib/api';
 import { INTENT_META, makeOneLineSummary, type ChatTurn, type Scene } from './types';
 
 export interface ConversationStreamProps {
@@ -38,6 +38,7 @@ export interface ConversationStreamProps {
   onDeleteTurn: (turn: ChatTurn) => Promise<void>;
   onPopToLiveCard: (turn: ChatTurn) => Promise<void>;
   onTurnToNote: (title: string, content: string) => Promise<void>;
+  onDismissRecall: (turnId: string, refId: string) => void;
   onSelectScene: (scene: Scene) => void;
   onPickPrompt: (prompt: string, intent?: AskIntent) => void;
   railHidden: boolean;
@@ -67,6 +68,153 @@ function BotAvatar() {
   );
 }
 
+function relativeDayLabel(date: string): string {
+  const t = Date.parse(`${date}T00:00:00`);
+  if (!Number.isFinite(t)) return '';
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const days = Math.max(0, Math.round((today.getTime() - t) / 86_400_000));
+  if (days === 0) return '今天';
+  if (days === 1) return '昨天';
+  return `${days} 天前`;
+}
+
+function splitArchivedQA(raw: string): { q: string; a: string } | null {
+  const clean = raw
+    .replace(/^=== Segment[^\n]*\n?/gm, '')
+    .replace(/\[ref:[^\]]*\]\s*/g, '')
+    .replace(/^\[?小葫芦问答\]?[：:]?\s*/m, '')
+    .trim();
+  const m = clean.match(/问[：:]([\s\S]*?)\n\s*答[：:]([\s\S]*)$/);
+  if (!m) return null;
+  return { q: m[1]!.trim(), a: m[2]!.trim() };
+}
+
+/** 记忆复现：把「你之前问过」的一条旧问答摆在新答案上方，默认折叠成一行。 */
+function RecallStrip({ items, onDismiss }: { items: RecallItem[]; onDismiss: (refId: string) => void }) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [details, setDetails] = useState<Record<string, string>>({});
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+
+  if (items.length === 0) return null;
+
+  const toggle = async (refId: string) => {
+    if (openId === refId) {
+      setOpenId(null);
+      return;
+    }
+    setOpenId(refId);
+    if (details[refId] !== undefined) return;
+    setLoadingId(refId);
+    try {
+      const out = await api.recallDetail(refId);
+      setDetails((prev) => ({ ...prev, [refId]: out.ok ? out.text : '' }));
+    } catch {
+      setDetails((prev) => ({ ...prev, [refId]: '' }));
+    } finally {
+      setLoadingId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      {items.map((item) => {
+        const open = openId === item.refId;
+        const shortDate = item.date ? item.date.slice(5) : '';
+
+        if (!open) {
+          return (
+            <div
+              key={item.refId}
+              className="rounded-[var(--r-card)] bg-[var(--bg-sunken)] px-3.5 py-2.5 flex items-center gap-2.5"
+            >
+              <span className="px-2 py-0.5 rounded-full bg-[var(--bg-panel)] text-[11px] font-medium text-[var(--ink-3)] shrink-0">
+                记忆
+              </span>
+              {shortDate && (
+                <span className="font-mono text-[11px] text-[var(--ink-3)] tnum shrink-0">{shortDate}</span>
+              )}
+              <span className="text-[13px] text-[var(--ink-2)] truncate flex-1">你问过：{item.question}</span>
+              <button
+                type="button"
+                onClick={() => void toggle(item.refId)}
+                className="text-[12px] font-semibold text-[var(--accent-ink)] shrink-0 cursor-pointer"
+              >
+                展开
+              </button>
+              <button
+                type="button"
+                onClick={() => onDismiss(item.refId)}
+                className="text-[12px] text-[var(--ink-3)] hover:text-[var(--ink)] shrink-0 cursor-pointer transition-colors"
+              >
+                别再提
+              </button>
+            </div>
+          );
+        }
+
+        const detail = details[item.refId];
+        const qa = detail ? splitArchivedQA(detail) : null;
+
+        return (
+          <div key={item.refId} className="rounded-[var(--r-card)] bg-[var(--bg-sunken)] px-4 py-3 space-y-2">
+            <div className="flex items-center gap-2">
+              <span className="px-2 py-0.5 rounded-full bg-[var(--bg-panel)] text-[11px] font-medium text-[var(--ink-3)]">
+                记忆
+              </span>
+              <span className="font-mono text-[11px] text-[var(--ink-3)] tnum">
+                {item.date}
+                {relativeDayLabel(item.date) ? ` · ${relativeDayLabel(item.date)}` : ''}
+              </span>
+              {item.stale && (
+                <span className="px-2 py-0.5 rounded-full bg-[#f6efe2] text-[11px] text-[var(--ink-3)]">可能已过期</span>
+              )}
+              <span className="ml-auto flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void toggle(item.refId)}
+                  className="text-[12px] font-semibold text-[var(--accent-ink)] cursor-pointer"
+                >
+                  收起
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDismiss(item.refId)}
+                  className="text-[12px] text-[var(--ink-3)] hover:text-[var(--ink)] cursor-pointer transition-colors"
+                >
+                  别再提这条
+                </button>
+              </span>
+            </div>
+
+            {loadingId === item.refId && detail === undefined ? (
+              <div className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-3)]">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>正在读取原文…</span>
+              </div>
+            ) : qa ? (
+              <>
+                <div className="text-[13.5px] leading-[1.7] text-[var(--ink-2)]">
+                  <span className="text-[var(--ink-3)]">问：</span>
+                  {qa.q}
+                </div>
+                <div className="text-[13.5px] leading-[1.7] text-[var(--ink-2)] max-h-[260px] overflow-y-auto whitespace-pre-wrap">
+                  <span className="text-[var(--ink-3)]">答：</span>
+                  {qa.a}
+                </div>
+              </>
+            ) : (
+              <div className="text-[13.5px] leading-[1.7] text-[var(--ink-2)] max-h-[260px] overflow-y-auto whitespace-pre-wrap">
+                {detail || '原文读取失败，这条记忆可能已被归档清理。'}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function ConversationStream({
   turns,
   collapsedIds,
@@ -83,6 +231,7 @@ export function ConversationStream({
   onDeleteTurn,
   onPopToLiveCard,
   onTurnToNote,
+  onDismissRecall,
   onPickPrompt,
   railHidden,
   onToggleRail,
@@ -304,6 +453,10 @@ export function ConversationStream({
                       <BotAvatar />
 
                       <div className="flex-1 min-w-0 space-y-3">
+                        {t.recalls && t.recalls.length > 0 && (
+                          <RecallStrip items={t.recalls} onDismiss={(refId) => onDismissRecall(t.id, refId)} />
+                        )}
+
                         {t.streaming && t.statusText && (
                           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--accent-ink)] text-[12px] font-semibold">
                             <Loader2 className="w-3 h-3 animate-spin" />

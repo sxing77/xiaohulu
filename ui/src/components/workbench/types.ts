@@ -1,4 +1,4 @@
-import type { AskIntent, KernelResponse } from '../../lib/api';
+import type { AskIntent, KernelResponse, RecallItem } from '../../lib/api';
 import { markdownToPlainOneLine } from '../../lib/markdown';
 
 export type Scene = 'ask' | 'wechat' | 'files' | 'travel';
@@ -20,6 +20,7 @@ export interface ChatTurn {
   response?: KernelResponse;
   images?: Array<{ name: string; dataUrl?: string }>;
   intent?: AskIntent;
+  recalls?: RecallItem[];
 }
 
 export interface SettingsDrawerProps {

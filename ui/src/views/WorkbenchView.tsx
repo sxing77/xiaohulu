@@ -326,6 +326,13 @@ export function WorkbenchView() {
     setTurns((prev) => prev.filter((x) => x.id !== turn.id));
   };
 
+  const handleDismissRecall = (turnId: string, refId: string) => {
+    void api.dismissRecall(refId).catch(() => {});
+    setTurns((prev) =>
+      prev.map((t) => (t.id === turnId ? { ...t, recalls: (t.recalls ?? []).filter((r) => r.refId !== refId) } : t)),
+    );
+  };
+
   // ── Image Attachments ───────────────────────────────────────────────────
   const appendAttachedImages = async (files: FileList | File[]) => {
     const all = Array.from(files);
@@ -432,6 +439,8 @@ export function WorkbenchView() {
         (ev) => {
           if (ev.type === 'status' || ev.type === 'tool_start') {
             patchTurn({ statusText: ev.message });
+          } else if (ev.type === 'recall') {
+            patchTurn({ recalls: ev.items });
           } else if (ev.type === 'tool_done') {
             const ext = extractStructuredData(ev.data);
             if (ext.data) structuredData = ext.data;
@@ -655,6 +664,7 @@ export function WorkbenchView() {
                   onDeleteTurn={handleDeleteTurn}
                   onPopToLiveCard={popToLiveCard}
                   onTurnToNote={turnToNote}
+                  onDismissRecall={handleDismissRecall}
                   onSelectScene={setScene}
                   onPickPrompt={(prompt, intent) => {
                     setAskInput(prompt);

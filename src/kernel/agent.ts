@@ -38,6 +38,7 @@ import type { MemoryStore } from './memory.js';
 import { TRACK_LABEL } from './memory.js';
 import type { SkillStore } from './skills.js';
 import type { ProfileStore } from './profile.js';
+import type { LbmSearchHit } from './lbm.js';
 import { LbmNativeHarness } from './harness/pipeline.js';
 
 /** 单次请求最多几轮工具调用 —— 防止模型绕圈。复杂调研（多源搜索+抓取）需要足够预算。 */
@@ -46,6 +47,7 @@ const MAX_TOOL_ROUNDS = 8;
 /** 流式执行过程中的实时事件 —— 驱动灵动岛状态播报与活卡片/工作台逐字流式输出。 */
 export type AgentStreamEvent =
   | { type: 'status'; message: string }
+  | { type: 'recall_hits'; hits: LbmSearchHit[] }
   | { type: 'tool_start'; toolId: string; toolName: string; message: string }
   | { type: 'tool_done'; toolId: string; toolName: string; data?: unknown }
   | { type: 'delta'; text: string }
@@ -511,6 +513,7 @@ export class Agent {
     // 阶段 1：PreInvocation LBM Auto-Recall（内置原生调用，0 LLM Token，企业终端零注入风险）
     const preInvoke = await this.harness.preInvoke(utterance);
     if (preInvoke.recallHits.length > 0) {
+      onEvent?.({ type: 'recall_hits', hits: preInvoke.recallHits });
       onEvent?.({
         type: 'status',
         message: `LBM 自动召回 ${preInvoke.recallHits.length} 条无损记忆指针（${preInvoke.elapsedMs}ms）…`,

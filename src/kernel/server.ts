@@ -25,11 +25,13 @@ import { NotesStore, type StickyNote } from './notes.js';
 import {
   lbmIngestNote,
   lbmLinkDirectory,
+  lbmRecall,
   lbmSampleForProfile,
   lbmSearch,
   lbmSpaceOverview,
   lbmStatus,
 } from './lbm.js';
+import { pickRecallItems, RecallDismissStore } from './recall.js';
 import { loadExtras, saveExtras } from './extras.js';
 import { AVATAR_CATALOG } from './profile.js';
 import {
@@ -414,6 +416,9 @@ async function main() {
   const dailyDigestStore = new DailyDigestStore(homeDir);
   await dailyDigestStore.load();
 
+  const recallDismissStore = new RecallDismissStore(homeDir);
+  await recallDismissStore.load();
+
   const travelStore = new TravelStore(homeDir);
   await travelStore.load();
 
@@ -646,6 +651,11 @@ async function main() {
           const response = await kernel.handle(
             fullPrompt,
             (ev) => {
+              if (ev.type === 'recall_hits') {
+                const items = pickRecallItems(raw, ev.hits, (id) => recallDismissStore.has(id));
+                if (items.length > 0) sendEvent({ type: 'recall', items });
+                return;
+              }
               sendEvent(ev);
             },
             images,
@@ -1384,6 +1394,19 @@ async function main() {
         const body = await readBody<{ text?: string; ns?: 'notes' | 'chat' | 'stash' | 'kb' }>(req);
         const out = await lbmIngestNote(body.text ?? '', body.ns);
         return sendJson(res, 200, out);
+      }
+
+      // ── 记忆复现：展开旧问答原文 / 永久屏蔽某条 ──────────────
+      if (req.method === 'GET' && pathname === '/api/recall/detail') {
+        const refId = url.searchParams.get('refId') ?? '';
+        const out = await lbmRecall(refId);
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/recall/dismiss') {
+        const body = await readBody<{ refId?: string }>(req);
+        await recallDismissStore.dismiss(body.refId ?? '');
+        return sendJson(res, 200, { ok: true });
       }
 
       // ── Schedules & Proactive Execution History ─────────────

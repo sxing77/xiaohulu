@@ -28,11 +28,20 @@ export interface KernelResponse {
 
 export type StreamEvent =
   | { type: 'status'; message: string }
+  | { type: 'recall'; items: RecallItem[] }
   | { type: 'tool_start'; toolId: string; toolName: string; message: string }
   | { type: 'tool_done'; toolId: string; toolName: string; data?: unknown }
   | { type: 'delta'; text: string }
   | { type: 'done'; response: KernelResponse }
   | { type: 'error'; message: string };
+
+/** 记忆复现条目：pre-invoke 命中里筛出的「你之前问过」 */
+export interface RecallItem {
+  refId: string;
+  date: string;
+  question: string;
+  stale: boolean;
+}
 
 export type AskIntent = 'free' | 'oa' | 'mem' | 'trip' | 'files';
 
@@ -746,6 +755,13 @@ export const api = {
     req<{ ok: boolean; output: string }>('/api/lbm/ingest', {
       method: 'POST',
       body: JSON.stringify({ text, ns }),
+    }),
+  recallDetail: (refId: string) =>
+    req<{ ok: boolean; text: string }>(`/api/recall/detail?refId=${encodeURIComponent(refId)}`),
+  dismissRecall: (refId: string) =>
+    req<{ ok: boolean }>('/api/recall/dismiss', {
+      method: 'POST',
+      body: JSON.stringify({ refId }),
     }),
   getSchedules: () => req<{ items: ScheduleItem[] }>('/api/schedules'),
   saveSchedules: (items: ScheduleItem[]) =>

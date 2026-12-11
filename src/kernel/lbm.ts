@@ -35,6 +35,8 @@ export interface LbmSearchHit {
   source: string;
   snippet: string;
   rawLine: string;
+  /** 时间簇日期（YYYY-MM-DD），来自 `lbm search` 的簇标题行 */
+  date?: string;
 }
 
 export interface LbmStatus {
@@ -210,6 +212,15 @@ function buildFallbackOrQuery(raw: string): string | null {
 
 function parseLbmSearchStdout(stdout: string): LbmSearchHit[] {
   const hits: LbmSearchHit[] = [];
+  // 簇标题行给出该簇所有 refId 的日期：`1. [2026-12-07 | xiaohulu] 4 hit(s) (refs: a, b)`
+  const dateByRef = new Map<string, string>();
+  for (const line of stdout.split(/\r?\n/)) {
+    const c = line.match(/^\s*\d+\.\s+\[(\d{4}-\d{2}-\d{2})[^\]]*\]\s+\d+\s+hit\(s\)\s+\(refs:\s*([^)]*)\)/);
+    if (!c) continue;
+    for (const ref of c[2]!.split(',').map((s) => s.trim()).filter(Boolean)) {
+      dateByRef.set(ref, c[1]!);
+    }
+  }
   for (const line of stdout.split(/\r?\n/)) {
     const m = line.match(/^\s*-\s+\[([^\]]+)\]\s+\(([^)]+)\)\s+(.*)$/);
     if (!m) continue;
@@ -221,6 +232,7 @@ function parseLbmSearchStdout(stdout: string): LbmSearchHit[] {
       source: meta[1] ?? '',
       snippet: m[3]!.trim(),
       rawLine: line.trim(),
+      date: dateByRef.get(refId),
     });
   }
   return hits;
