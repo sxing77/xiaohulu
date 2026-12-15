@@ -127,7 +127,11 @@ export class LbmNativeHarness {
   }
 
   /** Stage 3: PostTurn asynchronous lossless archive into LBM `chat` drawer. */
-  postTurnArchive(utterance: string, answer: string, opts: { hasImages?: boolean; route?: string }): void {
+  postTurnArchive(
+    utterance: string,
+    answer: string,
+    opts: { hasImages?: boolean; route?: string; usedWechatOa?: boolean; resultData?: unknown },
+  ): void {
     archiveTurnToLbmAsync(utterance, answer, {
       ...opts,
       config: this.config,

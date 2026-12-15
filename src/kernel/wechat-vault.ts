@@ -57,6 +57,7 @@ export interface WechatBridgeConfig {
 
 export interface WechatStandardEvent {
   id: string;
+  chatId?: string;
   date: string;
   time: string;
   chat: string;
@@ -73,6 +74,7 @@ export interface WechatStandardEvent {
 
 export interface WechatChatGroupSummary {
   chat: string;
+  chatId?: string;
   chatType: 'group' | 'private' | 'favorite' | 'pending';
   count: number;
   lastTime: string;
@@ -112,6 +114,7 @@ export type LbmArchiveStatus = 'archived' | 'failed' | 'pending';
 export interface WechatDailyReport {
   id: string;
   date: string;
+  chatId?: string;
   chatName?: string;
   title: string;
   markdown: string;
@@ -362,18 +365,63 @@ export class WechatVaultService {
     }
   }
 
-  async getStructuredDay(date = localDateKey()): Promise<WechatStructuredDay> {
-    const { items } = await this.getEvents(date);
-    const byChat = new Map<string, WechatStandardEvent[]>();
+  private groupEventsByChat(items: WechatStandardEvent[]): Array<{
+    chat: string;
+    chatId?: string;
+    chatType: WechatChatGroupSummary['chatType'];
+    evs: WechatStandardEvent[];
+  }> {
+    const idsByChat = new Map<string, Set<string>>();
     for (const ev of items) {
-      const key = (ev.chat || '未分类会话').trim();
-      const arr = byChat.get(key) ?? [];
-      arr.push(ev);
-      byChat.set(key, arr);
+      const chat = (ev.chat || '未分类会话').trim();
+      const chatId = (ev.chatId || '').trim();
+      if (!chatId) continue;
+      const ids = idsByChat.get(chat) ?? new Set<string>();
+      ids.add(chatId);
+      idsByChat.set(chat, ids);
     }
 
+    const byBucket = new Map<string, { chat: string; chatId?: string; evs: WechatStandardEvent[] }>();
+    for (const ev of items) {
+      const chat = (ev.chat || '未分类会话').trim();
+      const explicitId = (ev.chatId || '').trim();
+      const inferredIds = idsByChat.get(chat);
+      const chatId = explicitId || (inferredIds && inferredIds.size === 1 ? [...inferredIds][0]! : '');
+      const key = chatId ? `id:${chatId}` : `name:${chat}`;
+      const bucket = byBucket.get(key) ?? { chat, chatId: chatId || undefined, evs: [] };
+      if (!bucket.chatId && chatId) bucket.chatId = chatId;
+      bucket.evs.push(ev);
+      byBucket.set(key, bucket);
+    }
+
+    return [...byBucket.values()].map(({ chat, chatId, evs }) => {
+      const senderCount = new Map<string, number>();
+      const kinds: Record<string, number> = {};
+      for (const ev of evs) {
+        const s = (ev.sender || '未知').trim();
+        senderCount.set(s, (senderCount.get(s) ?? 0) + 1);
+        kinds[ev.kind] = (kinds[ev.kind] ?? 0) + 1;
+      }
+      const explicitType = evs.find((e) => e.chatType === 'group' || e.chatType === 'private')?.chatType;
+      const chatType: WechatChatGroupSummary['chatType'] =
+        chat === '微信收藏夹' || (kinds.favorite ?? 0) === evs.length
+          ? 'favorite'
+          : chat === '漏看待回复检查' || (kinds.pending ?? 0) === evs.length
+            ? 'pending'
+            : explicitType
+              ? explicitType
+              : senderCount.size > 2 || /群|组|团队|项目|交流|社|圈/.test(chat)
+                ? 'group'
+                : 'private';
+      return { chat, chatId, chatType, evs };
+    });
+  }
+
+  async getStructuredDay(date = localDateKey()): Promise<WechatStructuredDay> {
+    const { items } = await this.getEvents(date);
     const chats: WechatChatGroupSummary[] = [];
-    for (const [chat, evs] of byChat.entries()) {
+
+    for (const { chat, chatId, chatType, evs } of this.groupEventsByChat(items)) {
       const senderCount = new Map<string, number>();
       const kinds: Record<string, number> = {};
       let lastTime = '';
@@ -388,21 +436,10 @@ export class WechatVaultService {
         .slice(0, 5)
         .map(([name, count]) => ({ name, count }));
 
-      const explicitType = evs.find((e) => e.chatType === 'group' || e.chatType === 'private')?.chatType;
-      const chatType: WechatChatGroupSummary['chatType'] =
-        chat === '微信收藏夹' || (kinds.favorite ?? 0) === evs.length
-          ? 'favorite'
-          : chat === '漏看待回复检查' || (kinds.pending ?? 0) === evs.length
-            ? 'pending'
-            : explicitType
-              ? explicitType
-              : senderCount.size > 2 || /群|组|团队|项目|交流|社|圈/.test(chat)
-                ? 'group'
-                : 'private';
-
       const latest = evs[evs.length - 1];
       chats.push({
         chat,
+        ...(chatId ? { chatId } : {}),
         chatType,
         count: evs.length,
         lastTime: lastTime || latest?.time || '',
@@ -618,6 +655,7 @@ export class WechatVaultService {
     evs: WechatStandardEvent[],
     llm: LLMClient,
     skillPrompt?: string,
+    chatId?: string,
   ): Promise<WechatDailyReport> {
     const stats = this.computeChatStats(evs);
     const formatEv = (ev: WechatStandardEvent) => {
@@ -691,8 +729,9 @@ ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
     const sourceSummary = `${chatName} · ${stats.messageCount} 条消息 · ${stats.uniqueSenders} 人发言`;
     const reportTitle = `${chatName} · ${targetDate}`;
     const report: WechatDailyReport = {
-      id: `wxr_${targetDate}_${Buffer.from(chatName).toString('hex').slice(0, 10)}_${Date.now().toString(36)}`,
+      id: `wxr_${targetDate}_${Buffer.from(chatId || chatName).toString('hex').slice(0, 10)}_${Date.now().toString(36)}`,
       date: targetDate,
+      ...(chatId ? { chatId } : {}),
       chatName,
       title: reportTitle,
       markdown,
@@ -768,58 +807,118 @@ ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
     const explicitTargets = (targetChats ?? []).map((s) => s.trim()).filter(Boolean);
     const configTargets = (bridgeStatus.config?.privacy?.allowChats ?? []).map((s) => s.trim()).filter(Boolean);
 
-    let resolvedNames: string[] = [];
+    const resolvedTargets: string[] = [];
     if (explicitTargets.length > 0) {
-      resolvedNames = explicitTargets;
+      resolvedTargets.push(...explicitTargets);
     } else if (configTargets.length > 0) {
-      resolvedNames = configTargets;
+      resolvedTargets.push(...configTargets);
     } else {
-      resolvedNames = structuredDay.chats
-        .filter((c) => c.chatType === 'group')
-        .slice(0, 3)
-        .map((c) => c.chat);
-      if (resolvedNames.length === 0) {
-        resolvedNames = structuredDay.chats.slice(0, 2).map((c) => c.chat);
+      resolvedTargets.push(
+        ...structuredDay.chats
+          .filter((c) => c.chatType === 'group')
+          .slice(0, 3)
+          .map((c) => c.chatId || c.chat),
+      );
+      if (resolvedTargets.length === 0) {
+        throw new WechatVaultDataError(
+          '今日没有可生成日报的群聊（不会自动选择单聊、收藏或待处理会话）。请在左侧今日会话里勾选群聊，或在「白名单与配置」中设置群聊。',
+        );
       }
     }
 
-    // Match each requested target name strictly to its own settled events (1 target = 1 bucket)
-    const buckets: Array<{ chatName: string; evs: WechatStandardEvent[] }> = [];
-    const skipped: string[] = [];
-    const seenChats = new Set<string>();
+    const candidateGroups = this.groupEventsByChat(allStdEvents).filter(
+      (g) => g.chatType !== 'favorite' && g.chatType !== 'pending',
+    );
 
-    for (const target of resolvedNames) {
-      const matched = allStdEvents.filter((ev) => ev.chat === target || ev.chat.includes(target) || target.includes(ev.chat));
-      if (matched.length === 0) {
+    // Match each target strictly: stable chatId -> unique exact chatName -> skipped (never fuzzy includes)
+    const buckets: Array<{
+      bucketKey: string;
+      chatId?: string;
+      chatName: string;
+      chatType: WechatChatGroupSummary['chatType'];
+      evs: WechatStandardEvent[];
+    }> = [];
+    const skipped: string[] = [];
+    const seenBuckets = new Set<string>();
+
+    for (const target of resolvedTargets) {
+      let matches = candidateGroups.filter((g) => g.chatId && g.chatId === target);
+      if (matches.length === 0) {
+        matches = candidateGroups.filter((g) => g.chat === target);
+      }
+      if (matches.length === 0) {
         skipped.push(target);
         continue;
       }
-      const canonicalName = matched[0]!.chat;
-      if (seenChats.has(canonicalName)) continue;
-      seenChats.add(canonicalName);
+      if (matches.length > 1) {
+        throw new WechatVaultDataError(
+          `目标会话「${target}」匹配到多个群聊（${matches
+            .map((m) => (m.chatId ? `${m.chat}（${m.chatId}）` : m.chat))
+            .join('、')}），请先明确选择会话 ID。`,
+        );
+      }
+      const group = matches[0]!;
+      const bucketKey = group.chatId ? `id:${group.chatId}` : `name:${group.chat}`;
+      if (seenBuckets.has(bucketKey)) continue;
+      seenBuckets.add(bucketKey);
       buckets.push({
-        chatName: canonicalName,
-        evs: allStdEvents.filter((ev) => ev.chat === canonicalName),
+        bucketKey,
+        chatId: group.chatId,
+        chatName: group.chat,
+        chatType: group.chatType,
+        evs: group.evs,
       });
     }
 
     if (buckets.length === 0) {
       throw new WechatVaultDataError(
-        `今日沉淀记录中暂未找到指定群聊「${resolvedNames.join('、')}」的新消息。请先点击「沉淀聊天记录」或在左侧今日会话里勾选有消息的群聊。`,
+        `今日沉淀记录中暂未找到指定群聊「${resolvedTargets.join('、')}」的新消息。请先点击「沉淀聊天记录」或在左侧今日会话里勾选有消息的群聊。`,
       );
     }
 
-    // Generate 1 independent report per group in parallel (max 6 per batch)
-    const generated = await Promise.all(
-      buckets.slice(0, 6).map((b) => this.generateSingleGroupReport(b.chatName, targetDate, b.evs, llm, skillPrompt)),
-    );
+    // Generate 1 independent report per group in parallel batches (max 6 in flight), keeping all batches
+    const generated: WechatDailyReport[] = [];
+    for (let i = 0; i < buckets.length; i += 6) {
+      const batch = buckets.slice(i, i + 6);
+      const settled = await Promise.allSettled(
+        batch.map((b) =>
+          this.generateSingleGroupReport(b.chatName, targetDate, b.evs, llm, skillPrompt, b.chatId),
+        ),
+      );
+      for (const [idx, outcome] of settled.entries()) {
+        if (outcome.status === 'fulfilled') {
+          generated.push(outcome.value);
+        } else {
+          skipped.push(batch[idx]!.chatName);
+        }
+      }
+    }
+    if (generated.length === 0) {
+      throw new WechatVaultDataError(
+        `指定群聊「${resolvedTargets.join('、')}」的日报均生成失败，请检查 AI 模型配置后重试。`,
+      );
+    }
 
-    // Upsert each group's report by (date + chatName) so each group keeps 1 clean independent row per day
-    const genKeys = new Set(generated.map((r) => `${r.date}::${r.chatName || r.title}`));
+    // Upsert each group's report by (date + stable chatId/chatName) so each group keeps 1 clean row per day
+    const reportKey = (r: WechatDailyReport) => `${r.date}::${r.chatId || r.chatName || r.title}`;
+    const genKeys = new Set(generated.map(reportKey));
+    const generatedChatNamesWithId = new Set(
+      generated.filter((r) => r.chatId && r.chatName).map((r) => r.chatName),
+    );
     const kept = this.reports.filter((r) => {
       // Drop legacy same-day merged multi-group report (no chatName) once per-group reports are generated
       if (r.date === targetDate && !r.chatName) return false;
-      return !genKeys.has(`${r.date}::${r.chatName || r.title}`);
+      if (genKeys.has(reportKey(r))) return false;
+      // Replace legacy same-day report without chatId once a stable chatId report exists for that chat
+      if (
+        r.date === targetDate &&
+        !r.chatId &&
+        r.chatName &&
+        generatedChatNamesWithId.has(r.chatName)
+      ) {
+        return false;
+      }
+      return true;
     });
     this.reports = [...generated, ...kept].slice(0, 60);
     await this.saveReports();

@@ -292,6 +292,7 @@ export interface WechatBridgeConfig {
 
 export interface WechatStandardEvent {
   id: string;
+  chatId?: string;
   date: string;
   time: string;
   chat: string;
@@ -307,6 +308,7 @@ export interface WechatStandardEvent {
 
 export interface WechatChatGroupSummary {
   chat: string;
+  chatId?: string;
   chatType: 'group' | 'private' | 'favorite' | 'pending';
   count: number;
   lastTime: string;
@@ -344,6 +346,7 @@ export type LbmArchiveStatus = 'archived' | 'failed' | 'pending';
 export interface WechatDailyReport {
   id: string;
   date: string;
+  chatId?: string;
   chatName?: string;
   title: string;
   markdown: string;

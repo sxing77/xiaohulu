@@ -1306,29 +1306,73 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                       </div>
                     </div>
                     {(() => {
-                      const groupNames = Array.from(
-                        new Set(vault.reports.map((r) => r.chatName).filter((x): x is string => Boolean(x))),
-                      );
+                      const chatNameToId = new Map<string, string>();
+                      const ambiguousNames = new Set<string>();
+                      for (const r of vault.reports) {
+                        const name = (r.chatName || '').trim();
+                        const id = (r.chatId || '').trim();
+                        if (!name || !id) continue;
+                        const prev = chatNameToId.get(name);
+                        if (prev && prev !== id) ambiguousNames.add(name);
+                        else chatNameToId.set(name, id);
+                      }
+                      for (const name of ambiguousNames) chatNameToId.delete(name);
+
+                      const reportGroupKey = (r: WechatDailyReport): string => {
+                        const id = (r.chatId || '').trim();
+                        const name = (r.chatName || '').trim();
+                        if (id) return `id:${id}`;
+                        if (name && chatNameToId.has(name)) return `id:${chatNameToId.get(name)}`;
+                        if (name) return `name:${name}`;
+                        return `title:${r.title}`;
+                      };
+                      const groupMap = new Map<string, { label: string; id?: string }>();
+                      for (const r of vault.reports) {
+                        const key = reportGroupKey(r);
+                        if (groupMap.has(key)) continue;
+                        const id = (r.chatId || '').trim() || chatNameToId.get((r.chatName || '').trim());
+                        groupMap.set(key, {
+                          label: (r.chatName || '').trim() || r.title,
+                          ...(id ? { id } : {}),
+                        });
+                      }
+                      const labelCounts = new Map<string, number>();
+                      for (const entry of groupMap.values()) {
+                        labelCounts.set(entry.label, (labelCounts.get(entry.label) ?? 0) + 1);
+                      }
+                      const groupEntries = Array.from(groupMap.entries()).map(([key, entry]) => {
+                        const base = entry.label.length > 10 ? `${entry.label.slice(0, 10)}…` : entry.label;
+                        const label =
+                          (labelCounts.get(entry.label) ?? 0) > 1 && entry.id
+                            ? `${base}·${entry.id.slice(-6)}`
+                            : base;
+                        return [key, label] as [string, string];
+                      });
+                      const activeFilter =
+                        reportGroupFilter === '全部' ||
+                        groupEntries.some(([key]) => key === reportGroupFilter)
+                          ? reportGroupFilter
+                          : '全部';
                       const shownReports =
-                        reportGroupFilter === '全部'
+                        activeFilter === '全部'
                           ? vault.reports
-                          : vault.reports.filter((r) => (r.chatName || r.title) === reportGroupFilter);
+                          : vault.reports.filter((r) => reportGroupKey(r) === activeFilter);
                       return (
                         <>
-                          {groupNames.length > 1 && (
+                          {groupEntries.length > 1 && (
                             <div className="flex items-center gap-1 flex-wrap pb-1">
-                              {['全部', ...groupNames].map((g) => (
+                              {([['全部', '全部'], ...groupEntries] as Array<[string, string]>).map(([key, label]) => (
                                 <button
-                                  key={g}
+                                  key={key}
                                   type="button"
-                                  onClick={() => setReportGroupFilter(g)}
+                                  onClick={() => setReportGroupFilter(key)}
                                   className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer transition-colors ${
-                                    reportGroupFilter === g
+                                    activeFilter === key
                                       ? 'bg-[#ff9955] text-white border-[#ff9955] font-semibold'
                                       : 'bg-[#fffaf6] text-[#6f685c] border-[#eee8dc] hover:border-[#e5dfd5]'
                                   }`}
                                 >
-                                  {g.length > 10 ? `${g.slice(0, 10)}…` : g}
+                                  {label}
                                 </button>
                               ))}
                             </div>
@@ -1433,10 +1477,12 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                       }
                       return shownChats.map((ch) => {
                         const tb = CHAT_TYPE_BADGE[ch.chatType] ?? CHAT_TYPE_BADGE.private!;
-                        const checked = selectedTargetChats.includes(ch.chat);
+                        const chatKey = ch.chatId || ch.chat;
+                        const isPrivate = ch.chatType === 'private';
+                        const checked = selectedTargetChats.includes(chatKey);
                         return (
                           <div
-                            key={ch.chat}
+                            key={chatKey}
                             className={`rounded-xl border p-2.5 space-y-1.5 text-[11px] transition-colors ${
                               checked
                                 ? 'border-[#ff9955] bg-[#fff3e6]/70'
@@ -1448,7 +1494,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                                 <input
                                   type="checkbox"
                                   checked={checked}
-                                  onChange={() => toggleSelectedTargetChat(ch.chat)}
+                                  onChange={() => toggleSelectedTargetChat(chatKey)}
                                   className="accent-[#eb7f33] shrink-0"
                                 />
                                 <span className={`text-[9.5px] px-1.5 py-0.5 rounded font-semibold shrink-0 ${tb.cls}`}>
@@ -1484,10 +1530,10 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                               <button
                                 type="button"
                                 disabled={generatingReport}
-                                onClick={() => void handleGenerateReport([ch.chat])}
+                                onClick={() => void handleGenerateReport([chatKey])}
                                 className="text-[10.5px] text-[#d97630] hover:text-[#b85d1e] font-semibold cursor-pointer shrink-0 disabled:opacity-50"
                               >
-                                生成此群日报 →
+                                {isPrivate ? '生成此会话日报 →' : '生成此群日报 →'}
                               </button>
                             </div>
                           </div>

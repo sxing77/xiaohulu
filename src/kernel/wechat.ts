@@ -551,12 +551,13 @@ export class WechatStore {
     if (!full) return { ok: false, output: '文章不存在' };
     const localFile = path.join(this.dir, `${id}.md`);
     const tagLine = full.tags.length > 0 ? `标签：${full.tags.map((t) => `#${t}`).join(' ')}\n` : '';
+    const digest = (full.digest || '').trim().slice(0, 600);
     const payload =
       `[微信公众号摘要]\n` +
       `标题：${full.title}\n` +
       `公众号：${full.account}${full.publishedAt ? ` | 发布时间：${full.publishedAt}` : ''}\n` +
       tagLine +
-      `核心摘要：\n${full.digest}\n` +
+      `核心摘要：\n${digest}\n` +
       `原文链接：${full.url}\n` +
       `本地完整正文：${localFile}`;
     const out = await lbmIngestNote(payload, 'kb');
@@ -594,12 +595,17 @@ export class WechatStore {
     for (const entry of list) {
       if (!entry || typeof entry !== 'object') continue;
       const obj = entry as { capability?: string; data?: unknown };
-      const cap = String(obj.capability || '');
-      const text = typeof obj.data === 'string'
-        ? obj.data
-        : typeof (obj.data as { text?: string })?.text === 'string'
-          ? (obj.data as { text: string }).text
-          : JSON.stringify(obj.data ?? '');
+      const payloadData = 'data' in obj ? obj.data : entry;
+      const dataObj =
+        payloadData && typeof payloadData === 'object'
+          ? (payloadData as Record<string, unknown>)
+          : null;
+      const cap = String(obj.capability || dataObj?.tool || dataObj?.mcpServer || '');
+      const text = typeof payloadData === 'string'
+        ? payloadData
+        : typeof (payloadData as { text?: string })?.text === 'string'
+          ? (payloadData as { text: string }).text
+          : JSON.stringify(payloadData ?? '');
 
       // Case A: dsh_fetch already fetched a WeChat article markdown directly!
       if (cap.includes('dsh_fetch') && (text.includes('engine: wechat') || text.includes('mp.weixin.qq.com'))) {

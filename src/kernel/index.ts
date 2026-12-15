@@ -31,6 +31,7 @@ import {
   type HarnessConfig,
   type HarnessRuntimeProviders,
 } from './harness/pipeline.js';
+import { isWechatOaTurn } from './harness/oa-guard.js';
 
 import { weatherCapability } from '../capabilities/weather.js';
 import { timeCapability } from '../capabilities/time.js';
@@ -313,6 +314,8 @@ export class Kernel {
     this.harness.postTurnArchive(trimmed, response.result.answer, {
       hasImages,
       route: response.route,
+      usedWechatOa: isWechatOaTurn(trimmed, response.result.answer, response.result.data),
+      resultData: response.result.data,
     });
 
     // 仅在内存保留极薄的微热窗上限（最多 2 轮 = 4 条），防止上下文膨胀

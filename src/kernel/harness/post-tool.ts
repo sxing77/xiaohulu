@@ -10,6 +10,7 @@
 
 import type { CapabilityResult } from '../contract.js';
 import { lbmStashPayload } from '../lbm.js';
+import { isWechatOaPayload } from './oa-guard.js';
 import type { HarnessConfig, PostToolResult } from './types.js';
 
 /** Never re-stash the recall tool itself (that would create a pointless loop). */
@@ -39,6 +40,31 @@ export async function runPostToolSpill(
     };
   }
 
+  const rawDataPreview =
+    result.data !== undefined && result.data !== null
+      ? JSON.stringify(result.data).slice(0, 2400)
+      : '';
+
+  const buildCompactFallback = (): string =>
+    JSON.stringify({
+      summary: (result.answer || '').slice(0, 1400),
+      confidence: result.confidence,
+      dataPreview: rawDataPreview.slice(0, 1200),
+      truncatedChars: Math.max(0, originalChars - 2600),
+      gaps: result.limits?.gaps ?? [],
+    });
+
+  if (isWechatOaPayload(result)) {
+    const compact = buildCompactFallback();
+    return {
+      content: compact,
+      stashed: false,
+      refId: null,
+      originalChars,
+      savedChars: Math.max(0, originalChars - compact.length),
+    };
+  }
+
   // Offload full verbatim output into LBM `stash` drawer (auto-redacted, stdin-piped, zero shell)
   const stashRes = await lbmStashPayload(fullPayload, {
     tag: capId.replace(/[^a-zA-Z0-9_-]/g, '_'),
@@ -50,10 +76,6 @@ export async function runPostToolSpill(
   // 容易误判内容已经拿到、或者对正文后半段瞎猜。
   const PREVIEW_CAP = 2400;
   const previewSummary = (result.answer || '').slice(0, PREVIEW_CAP);
-  const rawDataPreview =
-    result.data !== undefined && result.data !== null
-      ? JSON.stringify(result.data).slice(0, PREVIEW_CAP)
-      : '';
 
   if (stashRes.ok && stashRes.refId) {
     const compact = JSON.stringify({
@@ -81,13 +103,7 @@ export async function runPostToolSpill(
   }
 
   // Graceful degradation if `lbm.exe` is unavailable on a clean machine: still protect token budget cleanly
-  const safeCap = JSON.stringify({
-    summary: (result.answer || '').slice(0, 1400),
-    confidence: result.confidence,
-    dataPreview: rawDataPreview.slice(0, 1200),
-    truncatedChars: Math.max(0, originalChars - 2600),
-    gaps: result.limits?.gaps ?? [],
-  });
+  const safeCap = buildCompactFallback();
   return {
     content: safeCap,
     stashed: false,
