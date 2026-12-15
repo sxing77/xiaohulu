@@ -25,10 +25,30 @@ export interface DailyDigestItem {
   imageName?: string;
 }
 
+export interface PendingDigestArchive {
+  id: string;
+  date: string;
+  items: DailyDigestItem[];
+  attempts: number;
+  lastError?: string;
+  lastAttemptAt?: number;
+  createdAt: number;
+}
+
+export interface PendingDigestArchiveSummary {
+  id: string;
+  date: string;
+  count: number;
+  attempts: number;
+  lastError?: string;
+  lastAttemptAt?: number;
+}
+
 interface DigestFile {
   version: number;
   date: string;
   items: DailyDigestItem[];
+  pendingArchives?: PendingDigestArchive[];
 }
 
 const TRIVIAL_RE = /^(你好|您好|hi|hello|在吗|在不在|谢谢|多谢|好的|ok|收到|测试|test|哈哈|嗯|哦|几点了|现在几点)[!！。.?？\s]*$/i;
@@ -67,9 +87,20 @@ export class DailyDigestStore {
   private readonly file: string;
   private date: string = localDateKey();
   private items: DailyDigestItem[] = [];
+  private pendingArchives: PendingDigestArchive[] = [];
+  private archiveLock: Promise<void> = Promise.resolve();
 
   constructor(homeDir: string) {
     this.file = path.join(homeDir, 'daily-digests.json');
+  }
+
+  private async withArchiveLock<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.archiveLock.then(task, task);
+    this.archiveLock = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   async load(): Promise<DailyDigestItem[]> {
@@ -79,10 +110,29 @@ export class DailyDigestStore {
       if (parsed && typeof parsed.date === 'string' && Array.isArray(parsed.items)) {
         this.date = parsed.date;
         this.items = parsed.items;
+        this.pendingArchives = Array.isArray(parsed.pendingArchives)
+          ? parsed.pendingArchives
+              .filter(
+                (p): p is PendingDigestArchive =>
+                  Boolean(p && typeof p.id === 'string' && typeof p.date === 'string' && Array.isArray(p.items)),
+              )
+              .map((p) => ({
+                id: p.id,
+                date: p.date,
+                items: p.items,
+                attempts: Number(p.attempts) || 0,
+                lastError: typeof p.lastError === 'string' ? p.lastError : undefined,
+                lastAttemptAt: typeof p.lastAttemptAt === 'number' ? p.lastAttemptAt : undefined,
+                createdAt: Number(p.createdAt) || Date.now(),
+              }))
+          : [];
+      } else {
+        this.pendingArchives = [];
       }
     } catch {
       this.date = localDateKey();
       this.items = [];
+      this.pendingArchives = [];
     }
     await this.rolloverIfNeeded();
     return this.items;
@@ -90,37 +140,185 @@ export class DailyDigestStore {
 
   private async save(): Promise<void> {
     await fs.mkdir(path.dirname(this.file), { recursive: true });
-    const payload: DigestFile = { version: 1, date: this.date, items: this.items };
+    const payload: DigestFile = {
+      version: 1,
+      date: this.date,
+      items: this.items,
+      pendingArchives: this.pendingArchives,
+    };
     await fs.writeFile(this.file, JSON.stringify(payload, null, 2), 'utf8');
   }
 
-  /** If stored date is before today, archive yesterday's digests to LBM and clear UI list. */
-  async rolloverIfNeeded(): Promise<{ archived: boolean; count: number; archivedDate?: string }> {
-    const today = localDateKey();
-    if (this.date === today) {
-      return { archived: false, count: 0 };
-    }
-    const prevDate = this.date;
-    const prevItems = [...this.items];
-    this.date = today;
-    this.items = [];
-    await this.save();
-
-    if (prevItems.length > 0) {
-      const lines = prevItems
-        .slice()
-        .reverse()
-        .map((it) => `- [${it.time}] ${it.shortSummary}（问：${it.question.slice(0, 40)}）`);
-      const note = `[小葫芦每日搜索精华 · ${prevDate}]\n共 ${prevItems.length} 条有价值检索：\n${lines.join('\n')}`;
-      await lbmIngestNote(note, 'notes');
-      return { archived: true, count: prevItems.length, archivedDate: prevDate };
-    }
-    return { archived: false, count: 0 };
+  private buildArchiveNote(date: string, items: DailyDigestItem[]): string {
+    const lines = items
+      .slice()
+      .reverse()
+      .map(
+        (it) =>
+          `- [${it.time}] ${it.shortSummary}（问：${String(it.question ?? '').slice(0, 40)}）`,
+      );
+    return `[小葫芦每日搜索精华 · ${date}]\n共 ${items.length} 条有价值检索：\n${lines.join('\n')}`;
   }
 
-  async listToday(): Promise<{ date: string; items: DailyDigestItem[] }> {
+  private async flushPendingArchives(): Promise<{
+    archivedBatches: number;
+    archivedItems: number;
+    remainingBatches: number;
+    error?: string;
+    archivedIds: string[];
+  }> {
+    const snapshot = [...this.pendingArchives];
+    if (snapshot.length === 0) {
+      return { archivedBatches: 0, archivedItems: 0, remainingBatches: 0, archivedIds: [] };
+    }
+
+    let archivedBatches = 0;
+    let archivedItems = 0;
+    let lastError: string | undefined;
+    const archivedIds: string[] = [];
+
+    for (const batch of snapshot) {
+      let ok = false;
+      let output = '';
+      try {
+        const res = await lbmIngestNote(this.buildArchiveNote(batch.date, batch.items), 'notes');
+        ok = res.ok === true;
+        output = res.output || '';
+      } catch (err) {
+        ok = false;
+        output = (err as Error)?.message || 'LBM 归档失败';
+      }
+
+      if (ok) {
+        this.pendingArchives = this.pendingArchives.filter((p) => p.id !== batch.id);
+        archivedBatches += 1;
+        archivedItems += batch.items.length;
+        archivedIds.push(batch.id);
+      } else {
+        const target = this.pendingArchives.find((p) => p.id === batch.id);
+        const message = output || 'LBM 归档失败';
+        lastError = message;
+        if (target) {
+          target.attempts = (Number(target.attempts) || 0) + 1;
+          target.lastAttemptAt = Date.now();
+          target.lastError = message;
+        }
+      }
+      // Persist after each batch so a crash cannot re-archive an already-ingested batch.
+      await this.save();
+    }
+
+    return {
+      archivedBatches,
+      archivedItems,
+      remainingBatches: this.pendingArchives.length,
+      error: lastError,
+      archivedIds,
+    };
+  }
+
+  /** If stored date is before today, archive yesterday's digests to LBM and clear UI list. */
+  async rolloverIfNeeded(): Promise<{
+    archived: boolean;
+    count: number;
+    archivedDate?: string;
+    pendingCount: number;
+    error?: string;
+  }> {
+    return this.withArchiveLock(async () => {
+      const today = localDateKey();
+      if (this.date === today) {
+        if (this.pendingArchives.length > 0) {
+          const now = Date.now();
+          const lastAttempt = Math.max(0, ...this.pendingArchives.map((p) => p.lastAttemptAt ?? 0));
+          if (lastAttempt === 0 || now - lastAttempt >= 60_000) {
+            const flush = await this.flushPendingArchives();
+            return {
+              archived: flush.archivedBatches > 0,
+              count: flush.archivedItems,
+              pendingCount: this.pendingArchives.length,
+              error: flush.error,
+            };
+          }
+        }
+        return { archived: false, count: 0, pendingCount: this.pendingArchives.length };
+      }
+
+      const prevDate = this.date;
+      const prevItems = [...this.items];
+      let batchId: string | null = null;
+      let batchItemCount = 0;
+      if (prevItems.length > 0) {
+        const existing = this.pendingArchives.find((p) => p.date === prevDate);
+        if (existing) {
+          const seen = new Set(existing.items.map((x) => x.id).filter(Boolean));
+          const merged = [...existing.items];
+          for (const it of prevItems) {
+            if (it.id) {
+              if (seen.has(it.id)) continue;
+              seen.add(it.id);
+            }
+            merged.push(it);
+          }
+          existing.items = merged;
+          batchId = existing.id;
+          batchItemCount = merged.length;
+        } else {
+          batchId = `pda_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+          batchItemCount = prevItems.length;
+          this.pendingArchives.push({
+            id: batchId,
+            date: prevDate,
+            items: prevItems,
+            attempts: 0,
+            createdAt: Date.now(),
+          });
+        }
+      }
+      this.date = today;
+      this.items = [];
+      await this.save();
+
+      let archived = false;
+      let count = 0;
+      let error: string | undefined;
+      if (this.pendingArchives.length > 0) {
+        const flush = await this.flushPendingArchives();
+        error = flush.error;
+        if (batchId && flush.archivedIds.includes(batchId)) {
+          archived = true;
+          count = batchItemCount;
+        }
+      }
+
+      return {
+        archived,
+        count,
+        ...(archived ? { archivedDate: prevDate } : {}),
+        pendingCount: this.pendingArchives.length,
+        ...(error ? { error } : {}),
+      };
+    });
+  }
+
+  async listToday(): Promise<{
+    date: string;
+    items: DailyDigestItem[];
+    pendingArchives: PendingDigestArchiveSummary[];
+  }> {
     await this.rolloverIfNeeded();
-    return { date: this.date, items: this.items };
+    return {
+      date: this.date,
+      items: this.items,
+      pendingArchives: this.pendingArchives.map((p) => ({
+        id: p.id,
+        date: p.date,
+        count: p.items.length,
+        attempts: p.attempts,
+        ...(p.lastError ? { lastError: p.lastError } : {}),
+        ...(p.lastAttemptAt !== undefined ? { lastAttemptAt: p.lastAttemptAt } : {}),
+      })),
+    };
   }
 
   /** Record a valuable Q&A into today's compact list, refining its 1-line summary via LLM in background. */
@@ -156,8 +354,10 @@ export class DailyDigestStore {
     };
 
     // Deduplicate identical recent question
-    this.items = [item, ...this.items.filter((x) => x.question !== q)].slice(0, 30);
-    await this.save();
+    await this.withArchiveLock(async () => {
+      this.items = [item, ...this.items.filter((x) => x.question !== q)].slice(0, 30);
+      await this.save();
+    });
 
     // Non-blocking LLM polish into a crisp 18~34 char takeaway
     if (llm) {
@@ -179,11 +379,13 @@ export class DailyDigestStore {
         .then(async (res) => {
           const clean = res.content.replace(/[\r\n"“”]/g, '').trim();
           if (clean.length >= 6 && clean.length <= 56) {
-            const target = this.items.find((x) => x.id === item.id);
-            if (target) {
-              target.shortSummary = clean;
-              await this.save();
-            }
+            await this.withArchiveLock(async () => {
+              const target = this.items.find((x) => x.id === item.id);
+              if (target) {
+                target.shortSummary = clean;
+                await this.save();
+              }
+            });
           }
         })
         .catch(() => {
@@ -194,32 +396,81 @@ export class DailyDigestStore {
     return item;
   }
 
+  /** Retry all queued failed archives without touching today's new items. */
+  async retryPendingArchives(): Promise<{
+    ok: boolean;
+    archivedBatches: number;
+    archivedItems: number;
+    remainingBatches: number;
+    error?: string;
+  }> {
+    return this.withArchiveLock(async () => {
+      if (this.pendingArchives.length === 0) {
+        return { ok: true, archivedBatches: 0, archivedItems: 0, remainingBatches: 0 };
+      }
+      const flush = await this.flushPendingArchives();
+      return {
+        ok: flush.remainingBatches === 0,
+        archivedBatches: flush.archivedBatches,
+        archivedItems: flush.archivedItems,
+        remainingBatches: flush.remainingBatches,
+        ...(flush.error ? { error: flush.error } : {}),
+      };
+    });
+  }
+
   /** Manually archive today's list into LBM and clear UI display immediately. */
-  async archiveAndClear(): Promise<{ ok: boolean; count: number; output: string }> {
-    if (this.items.length === 0) {
-      return { ok: true, count: 0, output: '今日暂无待归档记录' };
-    }
-    const count = this.items.length;
-    const lines = this.items
-      .slice()
-      .reverse()
-      .map((it) => `- [${it.time}] ${it.shortSummary}（问：${it.question.slice(0, 40)}）`);
-    const note = `[小葫芦每日搜索精华 · ${this.date}]\n共 ${count} 条有价值检索：\n${lines.join('\n')}`;
-    const res = await lbmIngestNote(note, 'notes');
-    if (res.ok) {
-      this.items = [];
-      await this.save();
-    }
-    return { ok: res.ok, count, output: res.output };
+  async archiveAndClear(): Promise<{
+    ok: boolean;
+    count: number;
+    output: string;
+    pendingCount: number;
+  }> {
+    return this.withArchiveLock(async () => {
+      if (this.items.length === 0) {
+        return {
+          ok: true,
+          count: 0,
+          output: '今日暂无待归档记录',
+          pendingCount: this.pendingArchives.length,
+        };
+      }
+      const snapshot = [...this.items];
+      const count = snapshot.length;
+      const note = this.buildArchiveNote(this.date, snapshot);
+      let ok = false;
+      let output = '';
+      try {
+        const res = await lbmIngestNote(note, 'notes');
+        ok = res.ok === true;
+        output = res.output || '';
+      } catch (err) {
+        ok = false;
+        output = (err as Error)?.message || 'LBM 归档失败';
+      }
+      if (ok) {
+        const snapshotIds = new Set(snapshot.map((x) => x.id));
+        this.items = this.items.filter((x) => !snapshotIds.has(x.id));
+        await this.save();
+      }
+      return {
+        ok,
+        count,
+        output: ok ? output : output || 'LBM 归档失败',
+        pendingCount: this.pendingArchives.length,
+      };
+    });
   }
 
   async remove(id: string): Promise<boolean> {
-    const before = this.items.length;
-    this.items = this.items.filter((x) => x.id !== id);
-    if (this.items.length !== before) {
-      await this.save();
-      return true;
-    }
-    return false;
+    return this.withArchiveLock(async () => {
+      const before = this.items.length;
+      this.items = this.items.filter((x) => x.id !== id);
+      if (this.items.length !== before) {
+        await this.save();
+        return true;
+      }
+      return false;
+    });
   }
 }

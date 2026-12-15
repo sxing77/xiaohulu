@@ -21,6 +21,7 @@ import {
   type AskIntent,
   type LiveCardPayload,
   type McpServerStatus,
+  type PendingDigestArchiveSummary,
   type ScheduleItem,
   type ScheduleRunRecord,
   type StatusResponse,
@@ -71,6 +72,9 @@ export function WorkbenchView() {
   const [dragOverAsk, setDragOverAsk] = useState(false);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [digestArchiveMsg, setDigestArchiveMsg] = useState('');
+  const [digestArchiveTone, setDigestArchiveTone] = useState<'ok' | 'error' | 'info'>('ok');
+  const [pendingDigestArchives, setPendingDigestArchives] = useState<PendingDigestArchiveSummary[]>([]);
+  const [retryingPendingDigests, setRetryingPendingDigests] = useState(false);
 
   // Right rail: resizable + collapsible, remembered across launches
   const [railWidth, setRailWidth] = useState<number>(readRailWidth);
@@ -86,8 +90,14 @@ export function WorkbenchView() {
   const autoFollowRef = useRef(true);
   const knownDigestIdsRef = useRef<Set<string>>(new Set());
   const dismissedDigestIdsRef = useRef<Set<string>>(new Set());
+  const digestDateRef = useRef<string>('');
+  const turnsRef = useRef<ChatTurn[]>([]);
   const askAbortRef = useRef<AbortController | null>(null);
   const imageHintTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    turnsRef.current = turns;
+  }, [turns]);
 
   const flashImageHint = useCallback((text: string) => {
     setImageHint(text);
@@ -138,6 +148,30 @@ export function WorkbenchView() {
     try {
       const dig = await api.getTodayDigests();
       const items = dig.items ?? [];
+      setPendingDigestArchives(dig.pendingArchives ?? []);
+
+      const nextDate = dig.date ?? '';
+      const prevDate = digestDateRef.current;
+      if (prevDate && nextDate && prevDate !== nextDate) {
+        const removedIds = turnsRef.current
+          .filter((t) => Boolean(t.digestId) && !t.streaming)
+          .map((t) => t.id);
+        setTurns((prev) => {
+          const next = prev.filter((t) => !(t.digestId && !t.streaming));
+          return next.length === prev.length ? prev : next;
+        });
+        if (removedIds.length > 0) {
+          setCollapsedIds((prev) => {
+            const next = new Set(prev);
+            for (const id of removedIds) next.delete(id);
+            return next;
+          });
+        }
+        knownDigestIdsRef.current.clear();
+        dismissedDigestIdsRef.current.clear();
+      }
+      if (nextDate) digestDateRef.current = nextDate;
+
       if (items.length === 0) return;
 
       const bootstrap = knownDigestIdsRef.current.size === 0;
@@ -305,17 +339,65 @@ export function WorkbenchView() {
   };
 
   const handleArchiveClear = async () => {
-    const out = await api.archiveClearDigests();
-    for (const t of turns) {
-      if (t.digestId) dismissedDigestIdsRef.current.add(t.digestId);
+    try {
+      const out = await api.archiveClearDigests();
+      if (!out.ok) {
+        setDigestArchiveTone('error');
+        setDigestArchiveMsg(
+          out.count > 0
+            ? `LBM 归档失败，已保留 ${out.count} 条精华，可稍后重试：${out.output || '请检查 LBM'}`
+            : `LBM 归档失败：${out.output || '请检查 LBM'}`,
+        );
+        void syncDigests();
+        setTimeout(() => setDigestArchiveMsg(''), 8000);
+        return;
+      }
+      for (const t of turns) {
+        if (t.digestId) dismissedDigestIdsRef.current.add(t.digestId);
+      }
+      setTurns([]);
+      setCollapsedIds(new Set());
+      setShowJumpBottom(false);
+      setDigestArchiveTone('ok');
+      setDigestArchiveMsg(
+        out.count > 0 ? `已将 ${out.count} 条精华归档进 LBM 并清空` : '已清空当前对话',
+      );
+      void syncDigests();
+      setTimeout(() => setDigestArchiveMsg(''), 3000);
+    } catch (err) {
+      setDigestArchiveTone('error');
+      setDigestArchiveMsg(`LBM 归档失败，记录已保留：${(err as Error).message}`);
+      setTimeout(() => setDigestArchiveMsg(''), 8000);
     }
-    setTurns([]);
-    setCollapsedIds(new Set());
-    setShowJumpBottom(false);
-    setDigestArchiveMsg(
-      out.count > 0 ? `已将 ${out.count} 条精华归档进 LBM 并清空` : '已清空当前对话',
-    );
-    setTimeout(() => setDigestArchiveMsg(''), 3000);
+  };
+
+  const handleRetryPendingDigests = async () => {
+    if (retryingPendingDigests) return;
+    setRetryingPendingDigests(true);
+    try {
+      const out = await api.retryPendingDigests();
+      setPendingDigestArchives(out.pendingArchives ?? []);
+      if (out.archivedBatches > 0) {
+        setDigestArchiveTone('ok');
+        setDigestArchiveMsg(`已补归档 ${out.archivedBatches} 批 / ${out.archivedItems} 条精华`);
+      } else if (!out.ok) {
+        setDigestArchiveTone('error');
+        setDigestArchiveMsg(
+          `补归档失败：${out.error || 'LBM 暂不可用'}（仍有 ${out.remainingBatches} 批待归档）`,
+        );
+      } else {
+        setDigestArchiveTone('ok');
+        setDigestArchiveMsg('待归档精华已全部写入 LBM');
+      }
+      void syncDigests();
+      setTimeout(() => setDigestArchiveMsg(''), 6000);
+    } catch (err) {
+      setDigestArchiveTone('error');
+      setDigestArchiveMsg(`补归档失败：${(err as Error).message}`);
+      setTimeout(() => setDigestArchiveMsg(''), 6000);
+    } finally {
+      setRetryingPendingDigests(false);
+    }
   };
 
   const handleDeleteTurn = async (turn: ChatTurn) => {
@@ -645,6 +727,9 @@ export function WorkbenchView() {
                   collapsedIds={collapsedIds}
                   showJumpBottom={showJumpBottom}
                   digestArchiveMsg={digestArchiveMsg}
+                  digestArchiveTone={digestArchiveTone}
+                  pendingDigestArchives={pendingDigestArchives}
+                  retryingPendingDigests={retryingPendingDigests}
                   status={status}
                   wechatCount={wechatCount}
                   notesCount={notes.length}
@@ -661,6 +746,7 @@ export function WorkbenchView() {
                   onCollapseAll={collapseAllTurns}
                   onExpandAll={expandAllTurns}
                   onArchiveClear={handleArchiveClear}
+                  onRetryPendingDigests={handleRetryPendingDigests}
                   onDeleteTurn={handleDeleteTurn}
                   onPopToLiveCard={popToLiveCard}
                   onTurnToNote={turnToNote}

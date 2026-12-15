@@ -1008,6 +1008,11 @@ async function main() {
         return sendJson(res, 200, out);
       }
 
+      if (req.method === 'POST' && pathname === '/api/digests/retry-pending') {
+        const out = await dailyDigestStore.retryPendingArchives();
+        return sendJson(res, 200, { ...out, ...(await dailyDigestStore.listToday()) });
+      }
+
       const digestMatch = pathname.match(/^\/api\/digests\/([^/]+)$/);
       if (digestMatch && req.method === 'DELETE') {
         const id = decodeURIComponent(digestMatch[1]!);

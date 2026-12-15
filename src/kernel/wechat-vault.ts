@@ -107,6 +107,8 @@ export interface WechatDailyReportStats {
   domains: string[];
 }
 
+export type LbmArchiveStatus = 'archived' | 'failed' | 'pending';
+
 export interface WechatDailyReport {
   id: string;
   date: string;
@@ -119,6 +121,8 @@ export interface WechatDailyReport {
   stats?: WechatDailyReportStats;
   createdAt: string;
   syncedToLbm: boolean;
+  lbmArchiveStatus?: LbmArchiveStatus;
+  lbmArchiveError?: string;
 }
 
 export interface WechatBridgeStatus {
@@ -698,10 +702,28 @@ ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
       stats,
       createdAt: new Date().toISOString(),
       syncedToLbm: false,
+      lbmArchiveStatus: 'pending',
     };
 
-    const ingestRes = await lbmIngestNote(`[群聊日报 | ${reportTitle} | ${sourceSummary}]\n${markdown.slice(0, 2200)}`, 'notes');
-    report.syncedToLbm = ingestRes.ok;
+    try {
+      const ingestRes = await lbmIngestNote(
+        `[群聊日报 | ${reportTitle} | ${sourceSummary}]\n${markdown.slice(0, 2200)}`,
+        'notes',
+      );
+      if (ingestRes.ok === true) {
+        report.syncedToLbm = true;
+        report.lbmArchiveStatus = 'archived';
+        report.lbmArchiveError = undefined;
+      } else {
+        report.syncedToLbm = false;
+        report.lbmArchiveStatus = 'failed';
+        report.lbmArchiveError = ingestRes.output || 'LBM 归档失败';
+      }
+    } catch (err) {
+      report.syncedToLbm = false;
+      report.lbmArchiveStatus = 'failed';
+      report.lbmArchiveError = (err as Error)?.message || 'LBM 归档失败';
+    }
     return report;
   }
 

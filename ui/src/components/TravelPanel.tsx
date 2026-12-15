@@ -93,8 +93,14 @@ export function TravelPanel({ onCountChange }: { onCountChange?: (n: number) => 
       setViewMode('kanban');
       onCountChange?.(res.items.length);
       setDest('');
+      const archived = res.trip.lbmArchiveStatus === 'archived' || res.trip.syncedToLbm;
+      const archiveHint = archived
+        ? '摘要已同步 LBM'
+        : res.trip.lbmArchiveStatus === 'failed'
+          ? `本地已保存，但 LBM 归档失败${res.trip.lbmArchiveError ? `：${res.trip.lbmArchiveError}` : '（请检查 LBM 连接）'}`
+          : '本地已保存，LBM 归档结果待确认';
       setMsg(
-        `已生成《${res.trip.destination} ${res.trip.daysCount}日顺路看板》${res.trip.amapEnriched ? '（已挂载高德精准坐标）' : '（已附高德直达地图链接）'}，摘要已同步 LBM`,
+        `已生成《${res.trip.destination} ${res.trip.daysCount}日顺路看板》${res.trip.amapEnriched ? '（已挂载高德精准坐标）' : '（已附高德直达地图链接）'}，${archiveHint}`,
       );
     } catch (err) {
       setMsg(`生成失败：${(err as Error).message}`);
@@ -531,6 +537,28 @@ export function TravelPanel({ onCountChange }: { onCountChange?: (n: number) => 
                 <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-[#fff3e6] border border-[#f2d0b1] text-[#d97630] font-semibold tnum">
                   预算 ¥{activeTrip.budget}（已排站估 ¥{plannedStopCost}）
                 </span>
+                {(() => {
+                  const archived = activeTrip.lbmArchiveStatus === 'archived' || activeTrip.syncedToLbm;
+                  const failed = activeTrip.lbmArchiveStatus === 'failed';
+                  const label = archived
+                    ? '✓ 已归档 LBM'
+                    : failed
+                      ? `⚠ 本地已保存，LBM 归档失败${activeTrip.lbmArchiveError ? `：${activeTrip.lbmArchiveError}` : ''}`
+                      : '○ 本地已保存，LBM 归档待确认';
+                  const cls = archived
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : failed
+                      ? 'bg-[#fdecea] border-[#f5c2bd] text-[#b42318]'
+                      : 'bg-[#f4f6f9] border-[#e5dfd5] text-[#6f685c]';
+                  return (
+                    <span
+                      className={`text-[10.5px] px-2 py-0.5 rounded-full border font-medium truncate max-w-[280px] ${cls}`}
+                      title={failed ? activeTrip.lbmArchiveError : label}
+                    >
+                      {label}
+                    </span>
+                  );
+                })()}
                 <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-[#fffaf6] border border-[#eee8dc] text-[#6f685c] truncate max-w-[260px]">
                   {activeTrip.weatherOverview}
                 </span>

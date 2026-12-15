@@ -339,6 +339,8 @@ export interface WechatDailyReportStats {
   domains: string[];
 }
 
+export type LbmArchiveStatus = 'archived' | 'failed' | 'pending';
+
 export interface WechatDailyReport {
   id: string;
   date: string;
@@ -351,6 +353,8 @@ export interface WechatDailyReport {
   stats?: WechatDailyReportStats;
   createdAt: string;
   syncedToLbm: boolean;
+  lbmArchiveStatus?: LbmArchiveStatus;
+  lbmArchiveError?: string;
 }
 
 export interface WechatToolQuote {
@@ -443,6 +447,15 @@ export interface DailyDigestItem {
   imageName?: string;
 }
 
+export interface PendingDigestArchiveSummary {
+  id: string;
+  date: string;
+  count: number;
+  attempts: number;
+  lastError?: string;
+  lastAttemptAt?: number;
+}
+
 export type StopCategory = 'sight' | 'food' | 'hotel' | 'shop' | 'transport';
 
 export interface TripStop {
@@ -487,6 +500,9 @@ export interface TripPlan {
   pitfalls: string[];
   createdAt: string;
   updatedAt: string;
+  syncedToLbm?: boolean;
+  lbmArchiveStatus?: LbmArchiveStatus;
+  lbmArchiveError?: string;
 }
 
 export interface AmapPoi {
@@ -818,16 +834,39 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   // Daily Valuable Search Digests
-  getTodayDigests: () => req<{ date: string; items: DailyDigestItem[] }>('/api/digests/today'),
+  getTodayDigests: () =>
+    req<{
+      date: string;
+      items: DailyDigestItem[];
+      pendingArchives: PendingDigestArchiveSummary[];
+    }>('/api/digests/today'),
   archiveClearDigests: () =>
-    req<{ ok: boolean; count: number; output: string }>('/api/digests/archive-clear', {
+    req<{ ok: boolean; count: number; output: string; pendingCount: number }>(
+      '/api/digests/archive-clear',
+      {
+        method: 'POST',
+      },
+    ),
+  retryPendingDigests: () =>
+    req<{
+      ok: boolean;
+      archivedBatches: number;
+      archivedItems: number;
+      remainingBatches: number;
+      error?: string;
+      date: string;
+      items: DailyDigestItem[];
+      pendingArchives: PendingDigestArchiveSummary[];
+    }>('/api/digests/retry-pending', {
       method: 'POST',
     }),
   deleteDigest: (id: string) =>
-    req<{ ok: boolean; date: string; items: DailyDigestItem[] }>(
-      `/api/digests/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    ),
+    req<{
+      ok: boolean;
+      date: string;
+      items: DailyDigestItem[];
+      pendingArchives?: PendingDigestArchiveSummary[];
+    }>(`/api/digests/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   // Travel Kanban Board & Free Amap Map
   listTrips: () => req<{ items: TripPlan[] }>('/api/travel/trips'),
   generateTrip: (payload: {

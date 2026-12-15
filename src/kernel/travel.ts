@@ -17,6 +17,7 @@ import { weatherCapability } from '../capabilities/weather.js';
 import { lbmIngestNote } from './lbm.js';
 
 export type StopCategory = 'sight' | 'food' | 'hotel' | 'shop' | 'transport';
+export type LbmArchiveStatus = 'archived' | 'failed' | 'pending';
 
 export interface TripStop {
   id: string;
@@ -60,6 +61,9 @@ export interface TripPlan {
   pitfalls: string[];
   createdAt: string;
   updatedAt: string;
+  syncedToLbm?: boolean;
+  lbmArchiveStatus?: LbmArchiveStatus;
+  lbmArchiveError?: string;
 }
 
 export interface GenerateTripRequest {
@@ -846,6 +850,8 @@ ${amapContext ? '\n' + amapContext : ''}
       pitfalls: (parsed.pitfalls ?? []).slice(0, 6).map((p) => String(p).trim()).filter(Boolean),
       createdAt: now,
       updatedAt: now,
+      syncedToLbm: false,
+      lbmArchiveStatus: 'pending',
     };
 
     this.trips = [trip, ...this.trips].slice(0, 15);
@@ -857,7 +863,23 @@ ${amapContext ? '\n' + amapContext : ''}
       `预算 ¥${trip.budget} · ${trip.companions} · ${trip.style}\n` +
       `亮点：${trip.summary}\n` +
       trip.days.map((d) => `Day${d.day}(${d.title}): ${d.stops.map((s) => s.name).join(' → ')}`).join('\n');
-    void lbmIngestNote(lbmSummary, 'notes');
+    try {
+      const ingestRes = await lbmIngestNote(lbmSummary, 'notes');
+      if (ingestRes.ok === true) {
+        trip.syncedToLbm = true;
+        trip.lbmArchiveStatus = 'archived';
+        trip.lbmArchiveError = undefined;
+      } else {
+        trip.syncedToLbm = false;
+        trip.lbmArchiveStatus = 'failed';
+        trip.lbmArchiveError = ingestRes.output || 'LBM 归档失败';
+      }
+    } catch (err) {
+      trip.syncedToLbm = false;
+      trip.lbmArchiveStatus = 'failed';
+      trip.lbmArchiveError = (err as Error)?.message || 'LBM 归档失败';
+    }
+    await this.save();
 
     return trip;
   }

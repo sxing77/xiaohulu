@@ -15,7 +15,14 @@ import {
 } from 'lucide-react';
 import { GourdIcon } from '../GourdIcon';
 import { RichResultView } from '../RichResultView';
-import { api, dedupeEvidence, type AskIntent, type RecallItem, type StatusResponse } from '../../lib/api';
+import {
+  api,
+  dedupeEvidence,
+  type AskIntent,
+  type PendingDigestArchiveSummary,
+  type RecallItem,
+  type StatusResponse,
+} from '../../lib/api';
 import { INTENT_META, makeOneLineSummary, type ChatTurn, type Scene } from './types';
 
 export interface ConversationStreamProps {
@@ -23,6 +30,9 @@ export interface ConversationStreamProps {
   collapsedIds: Set<string>;
   showJumpBottom: boolean;
   digestArchiveMsg: string;
+  digestArchiveTone: 'ok' | 'error' | 'info';
+  pendingDigestArchives: PendingDigestArchiveSummary[];
+  retryingPendingDigests: boolean;
   status: StatusResponse | null;
   wechatCount: number;
   notesCount: number;
@@ -35,6 +45,7 @@ export interface ConversationStreamProps {
   onCollapseAll: () => void;
   onExpandAll: () => void;
   onArchiveClear: () => Promise<void>;
+  onRetryPendingDigests: () => Promise<void>;
   onDeleteTurn: (turn: ChatTurn) => Promise<void>;
   onPopToLiveCard: (turn: ChatTurn) => Promise<void>;
   onTurnToNote: (title: string, content: string) => Promise<void>;
@@ -220,6 +231,9 @@ export function ConversationStream({
   collapsedIds,
   showJumpBottom,
   digestArchiveMsg,
+  digestArchiveTone,
+  pendingDigestArchives,
+  retryingPendingDigests,
   status,
   chatScrollRef,
   onChatScroll,
@@ -228,6 +242,7 @@ export function ConversationStream({
   onCollapseAll,
   onExpandAll,
   onArchiveClear,
+  onRetryPendingDigests,
   onDeleteTurn,
   onPopToLiveCard,
   onTurnToNote,
@@ -275,8 +290,40 @@ export function ConversationStream({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+          {pendingDigestArchives.length > 0 && (
+            <span
+              title={pendingDigestArchives
+                .map(
+                  (p) =>
+                    `${p.date} · ${p.count} 条 · 已尝试 ${p.attempts} 次${p.lastError ? ` · ${p.lastError}` : ''}`,
+                )
+                .join('\n')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--r-ctl)] bg-[var(--accent-soft)] border border-[#f2d0b1] text-[var(--accent-ink)] text-[12px] font-medium"
+            >
+              <span>
+                {pendingDigestArchives.reduce((sum, p) => sum + p.count, 0)} 条往日精华待归档 LBM
+                （{pendingDigestArchives.length} 批）
+              </span>
+              <button
+                type="button"
+                disabled={retryingPendingDigests}
+                onClick={() => void onRetryPendingDigests()}
+                className="px-1.5 py-0.5 rounded-[6px] bg-[var(--accent)] hover:bg-[#d96b2c] disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer transition-colors"
+              >
+                {retryingPendingDigests ? '重试中…' : '重试归档'}
+              </button>
+            </span>
+          )}
           {digestArchiveMsg && (
-            <span className="px-2.5 py-1 rounded-[var(--r-ctl)] bg-[var(--ok-soft)] text-[var(--ok)] text-[12px] font-medium">
+            <span
+              className={`px-2.5 py-1 rounded-[var(--r-ctl)] text-[12px] font-medium ${
+                digestArchiveTone === 'error'
+                  ? 'bg-[#fdecea] text-[#b42318]'
+                  : digestArchiveTone === 'info'
+                    ? 'bg-[var(--bg-sunken)] text-[var(--ink-2)]'
+                    : 'bg-[var(--ok-soft)] text-[var(--ok)]'
+              }`}
+            >
               {digestArchiveMsg}
             </span>
           )}

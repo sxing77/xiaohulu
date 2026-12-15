@@ -46,6 +46,25 @@ const KIND_BADGE: Record<string, { label: string; cls: string }> = {
   text: { label: '消息', cls: 'bg-[#f4f6f9] text-[#6f685c]' },
 };
 
+function getReportArchiveState(rep: WechatDailyReport): 'archived' | 'failed' | 'pending' | 'unsynced' {
+  if (rep.lbmArchiveStatus === 'archived' || rep.syncedToLbm) return 'archived';
+  if (rep.lbmArchiveStatus === 'failed') return 'failed';
+  if (rep.lbmArchiveStatus === 'pending') return 'pending';
+  return 'unsynced';
+}
+
+function reportArchiveSuffix(rep: WechatDailyReport, scope: 'list' | 'detail'): string {
+  const state = getReportArchiveState(rep);
+  if (state === 'archived') return scope === 'detail' ? '· ✓ 已归档 LBM' : '· ✓ 已入 LBM';
+  if (state === 'failed') {
+    return scope === 'detail'
+      ? `· ⚠ 本地已保存，LBM 归档失败${rep.lbmArchiveError ? `：${rep.lbmArchiveError}` : ''}`
+      : `· ⚠ 本地已保存，LBM 归档失败${rep.lbmArchiveError ? `：${rep.lbmArchiveError}` : ''}`;
+  }
+  if (state === 'pending') return '· … 本地已保存，LBM 归档待确认';
+  return '· 本地已保存，未同步 LBM';
+}
+
 export function WechatPanel({ onCountChange }: { onCountChange?: (count: number) => void }) {
   const [subTab, setSubTab] = useState<'oa' | 'vault'>('vault');
 
@@ -470,10 +489,33 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
       setVault((prev) =>
         prev ? { ...prev, reports: res.reports, ...(res.tools ? { tools: res.tools } : {}) } : prev,
       );
-      const genCount = res.generated?.length ?? 1;
+      const generatedReports = res.generated?.length
+        ? res.generated
+        : res.report
+          ? [res.report]
+          : [];
+      const genCount = generatedReports.length || res.generated?.length || 1;
+      const archivedReports = generatedReports.filter((r) => getReportArchiveState(r) === 'archived');
+      const failedReports = generatedReports.filter((r) => getReportArchiveState(r) === 'failed');
+      const pendingReports = generatedReports.filter((r) => getReportArchiveState(r) === 'pending');
+      const unsyncedReports = generatedReports.filter((r) => getReportArchiveState(r) === 'unsynced');
       const skippedHint = res.skipped?.length ? `（跳过今日无消息：${res.skipped.join('、')}）` : '';
+      const firstError = failedReports[0]?.lbmArchiveError;
+      let archiveHint: string;
+      if (failedReports.length > 0) {
+        archiveHint =
+          archivedReports.length > 0
+            ? `本地已保存：${archivedReports.length} 份已归档 LBM，${failedReports.length} 份 LBM 归档失败${pendingReports.length > 0 ? `，${pendingReports.length} 份待确认` : ''}${firstError ? `（${firstError}）` : ''}`
+            : `本地已保存，但 LBM 归档失败${firstError ? `：${firstError}` : '（请检查 LBM 连接）'}${pendingReports.length > 0 ? `，另有 ${pendingReports.length} 份待确认` : ''}`;
+      } else if (pendingReports.length > 0) {
+        archiveHint = `本地已保存，${pendingReports.length} 份 LBM 归档待确认${archivedReports.length > 0 ? `，${archivedReports.length} 份已归档 LBM` : ''}`;
+      } else if (unsyncedReports.length > 0) {
+        archiveHint = `本地已保存，${unsyncedReports.length} 份尚未同步 LBM`;
+      } else {
+        archiveHint = '并已同步归档至 LBM';
+      }
       setVaultMsg(
-        `已独立生成 ${genCount} 份单群日报（最新：${res.report.title}）${skippedHint}，并已同步归档至 LBM`,
+        `已独立生成 ${genCount} 份单群日报（最新：${res.report.title}）${skippedHint}，${archiveHint}`,
       );
       setVaultView('reports');
     } catch (err) {
@@ -1311,8 +1353,12 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                                     </span>
                                     <span className="truncate">{rep.chatName || rep.title}</span>
                                   </div>
-                                  <div className="text-[10px] text-[#969081] mt-0.5 truncate">
-                                    {rep.sourceSummary || `${rep.eventsCount} 条消息`} {rep.syncedToLbm ? '· ✓ 已入 LBM' : ''}
+                                  <div
+                                    className="text-[10px] text-[#969081] mt-0.5 truncate"
+                                    title={rep.lbmArchiveError}
+                                  >
+                                    {rep.sourceSummary || `${rep.eventsCount} 条消息`}{' '}
+                                    {reportArchiveSuffix(rep, 'list')}
                                   </div>
                                 </div>
                                 <button
@@ -1465,8 +1511,9 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                       <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-[#eee8dc] shrink-0 min-w-0">
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="text-[15px] font-bold text-[#302c25] break-words">{activeReport.title}</div>
-                          <div className="text-[11px] text-[#6f685c]">
-                            {activeReport.sourceSummary || `基于 ${activeReport.eventsCount} 条真实素材`} {activeReport.syncedToLbm ? '· ✓ 已归档 LBM' : ''}
+                          <div className="text-[11px] text-[#6f685c]" title={activeReport.lbmArchiveError}>
+                            {activeReport.sourceSummary || `基于 ${activeReport.eventsCount} 条真实素材`}{' '}
+                            {reportArchiveSuffix(activeReport, 'detail')}
                           </div>
                           {activeReport.stats && (
                             <div className="flex flex-wrap items-center gap-1.5 pt-1">
