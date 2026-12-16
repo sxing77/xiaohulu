@@ -170,7 +170,7 @@ fn locate_kernel_server() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-const EXPECTED_KERNEL_VERSION: &str = "2.8.2";
+const EXPECTED_KERNEL_VERSION: &str = "2.9.0";
 
 fn probe_running_kernel() -> Option<(Option<String>, Option<u32>)> {
     let mut stream = TcpStream::connect_timeout(
@@ -181,7 +181,7 @@ fn probe_running_kernel() -> Option<(Option<String>, Option<u32>)> {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     stream
-        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .write_all(b"GET /api/health HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
         .ok()?;
     let mut resp = String::new();
     let _ = stream.read_to_string(&mut resp);

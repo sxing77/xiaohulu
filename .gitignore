@@ -5,7 +5,7 @@ dist/
 ui/dist/
 src-tauri/target/
 src-tauri/gen/
-release-portable/
+release-portable*/
 *.tsbuildinfo
 
 # 测试临时目录（跑测试时生成）

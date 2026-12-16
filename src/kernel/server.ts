@@ -167,7 +167,7 @@ async function buildDshSearchView() {
 
 const PORT = Number(process.env.XIAOHULU_PORT || 17865);
 const HOST = '127.0.0.1';
-const KERNEL_VERSION = '2.8.2';
+const KERNEL_VERSION = '2.9.0';
 const MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MB max (covers up to 4 compressed screenshots safely)
 
 class HttpError extends Error {
