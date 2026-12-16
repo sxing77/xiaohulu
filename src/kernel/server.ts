@@ -457,6 +457,8 @@ async function main() {
     cron: string;
     prompt: string;
     enabled: boolean;
+    catchUpPolicy?: 'auto' | 'always' | 'never';
+    maxCatchUpMinutes?: number;
   }
   interface ScheduleRunRecord {
     id: string;
@@ -584,6 +586,7 @@ async function main() {
           notesCount: notesStore.list().length,
           skillsCount: kernel.skills.list().filter((s) => s.enabled).length,
           wechatCount: wechatStore.list().length,
+          wechatReportCount: wechatVault.listReports().length,
           tripsCount: travelStore.list().length,
           todayDigestsCount: (await dailyDigestStore.listToday()).items.length,
           profileLevel: kernel.profile.get().level,
@@ -647,6 +650,15 @@ async function main() {
           }
         };
 
+        const abortController = new AbortController();
+        const onResClose = () => {
+          if (!res.writableEnded) {
+            abortController.abort(new Error('client_disconnected'));
+          }
+        };
+        req.on('aborted', onResClose);
+        res.on('close', onResClose);
+
         try {
           const response = await kernel.handle(
             fullPrompt,
@@ -659,23 +671,31 @@ async function main() {
               sendEvent(ev);
             },
             images,
+            { signal: abortController.signal },
           );
-          if (response.result.answer && (fromIsland || response.route !== 'fallback')) {
-            void dailyDigestStore.recordIfValuable(raw, response.result.answer, response.route, kernel.llmClient, {
-              hasImage: images.length > 0,
-              imageName: body.imageName,
-              force: fromIsland,
-            });
-          }
-          if (
-            /mp\.weixin\.qq\.com/i.test(raw) ||
-            (response.result.answer && response.route !== 'fallback')
-          ) {
-            void wechatStore.captureFromAgentResponse(raw, response.result.data, mcpBridge, kernel.llmClient);
+          const wasAborted = abortController.signal.aborted || response.aborted === true;
+          if (!wasAborted) {
+            if (response.result.answer && (fromIsland || response.route !== 'fallback')) {
+              void dailyDigestStore.recordIfValuable(raw, response.result.answer, response.route, kernel.llmClient, {
+                hasImage: images.length > 0,
+                imageName: body.imageName,
+                force: fromIsland,
+              });
+            }
+            if (
+              /mp\.weixin\.qq\.com/i.test(raw) ||
+              (response.result.answer && response.route !== 'fallback')
+            ) {
+              void wechatStore.captureFromAgentResponse(raw, response.result.data, mcpBridge, kernel.llmClient);
+            }
           }
         } catch (err) {
-          sendEvent({ type: 'error', message: (err as Error).message });
+          if (!abortController.signal.aborted) {
+            sendEvent({ type: 'error', message: (err as Error).message });
+          }
         } finally {
+          req.off('aborted', onResClose);
+          res.off('close', onResClose);
           try {
             res.end();
           } catch {
@@ -793,6 +813,7 @@ async function main() {
               notesCount: notesStore.list().length,
               skillsCount: kernel.skills.list().filter((s) => s.enabled).length,
               wechatCount: wechatStore.list().length,
+              wechatReportCount: wechatVault.listReports().length,
               tripsCount: travelStore.list().length,
               todayDigestsCount: (await dailyDigestStore.listToday()).items.length,
               profileLevel: kernel.profile.get().level,
@@ -1484,6 +1505,7 @@ async function main() {
       await executeScheduleAndRecord(task, 'auto');
     },
     log,
+    stateFile: path.join(homeDir, 'scheduler-state.json'),
   });
   scheduler.start();
 

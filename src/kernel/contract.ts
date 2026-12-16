@@ -434,6 +434,8 @@ export interface KernelResponse {
   result: CapabilityResult;
   /** 如果路由过程中有任何降级/异常，记在这里 */
   notes?: string[];
+  /** 本次请求是否被用户/客户端主动取消 */
+  aborted?: boolean;
 }
 
 /** 置信度低于此值时，入口必须提示用户复核。 */

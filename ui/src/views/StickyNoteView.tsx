@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, GripHorizontal, Pin, PinOff, Plus, Trash2, X } from 'lucide-react';
 import { WindowResizeHandles } from '../components/WindowResizeHandles';
 import { api, isTauri, tauriInvoke, type StickyNote } from '../lib/api';
@@ -37,6 +37,43 @@ export function StickyNoteView({ noteId }: StickyNoteViewProps) {
   const [content, setContent] = useState('');
   const [savedState, setSavedState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftRef = useRef({ title: '便签', content: '', dirty: false });
+
+  const flushPendingSave = useCallback(
+    async (opts?: { keepalive?: boolean; syncLbm?: boolean; extraPatch?: Partial<StickyNote> }) => {
+      if (!noteId) return;
+      if (saveTimer.current) {
+        clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+      const draft = draftRef.current;
+      if (!draft.dirty && !opts?.extraPatch) return;
+      try {
+        const { note: updated } = await api.updateNote(
+          noteId,
+          {
+            title: draft.title,
+            content: draft.content,
+            syncLbm: opts?.syncLbm ?? true,
+            ...(opts?.extraPatch ?? {}),
+          },
+          { keepalive: opts?.keepalive },
+        );
+        draft.dirty = false;
+        setNote(updated);
+        setSavedState('saved');
+        if (idleTimer.current) clearTimeout(idleTimer.current);
+        idleTimer.current = setTimeout(() => setSavedState('idle'), 1400);
+      } catch {
+        setSavedState('idle');
+        if (opts?.extraPatch) {
+          api.updateNote(noteId, opts.extraPatch, { keepalive: opts?.keepalive }).catch(() => {});
+        }
+      }
+    },
+    [noteId],
+  );
 
   useEffect(() => {
     if (!noteId) return;
@@ -46,6 +83,7 @@ export function StickyNoteView({ noteId }: StickyNoteViewProps) {
         setNote(n);
         setTitle(n.title);
         setContent(n.content);
+        draftRef.current = { title: n.title, content: n.content, dirty: false };
       })
       .catch(() => {
         /* ignore if offline */
@@ -55,6 +93,7 @@ export function StickyNoteView({ noteId }: StickyNoteViewProps) {
     let geomTimer: ReturnType<typeof setTimeout> | null = null;
     let unlistenMove: (() => void) | undefined;
     let unlistenResize: (() => void) | undefined;
+    let unlistenClose: (() => void) | undefined;
 
     import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
       const win = getCurrentWindow();
@@ -78,32 +117,60 @@ export function StickyNoteView({ noteId }: StickyNoteViewProps) {
       };
       unlistenMove = await win.onMoved(saveGeom);
       unlistenResize = await win.onResized(saveGeom);
+      unlistenClose = await win.onCloseRequested((event) => {
+        event.preventDefault();
+        void (async () => {
+          try {
+            await flushPendingSave({ keepalive: true, syncLbm: true });
+          } finally {
+            await tauriInvoke('close_note_window', { id: noteId });
+          }
+        })();
+      });
     });
 
     return () => {
       if (geomTimer) clearTimeout(geomTimer);
       unlistenMove?.();
       unlistenResize?.();
+      unlistenClose?.();
     };
-  }, [noteId]);
+  }, [flushPendingSave, noteId]);
+
+  useEffect(() => {
+    if (!noteId) return;
+    const flushOnUnload = () => {
+      void flushPendingSave({ keepalive: true, syncLbm: true });
+    };
+    const onBeforeUnload = () => {
+      flushOnUnload();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushOnUnload();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', flushOnUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', flushOnUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [flushPendingSave, noteId]);
+
+  useEffect(() => {
+    return () => {
+      if (idleTimer.current) clearTimeout(idleTimer.current);
+    };
+  }, []);
 
   const scheduleSave = (nextTitle: string, nextContent: string, syncLbm = true) => {
+    draftRef.current = { title: nextTitle, content: nextContent, dirty: true };
     setSavedState('saving');
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(async () => {
-      if (!noteId) return;
-      try {
-        const { note: updated } = await api.updateNote(noteId, {
-          title: nextTitle,
-          content: nextContent,
-          syncLbm,
-        });
-        setNote(updated);
-        setSavedState('saved');
-        setTimeout(() => setSavedState('idle'), 1400);
-      } catch {
-        setSavedState('idle');
-      }
+    saveTimer.current = setTimeout(() => {
+      saveTimer.current = null;
+      void flushPendingSave({ syncLbm });
     }, 550);
   };
 
@@ -129,8 +196,11 @@ export function StickyNoteView({ noteId }: StickyNoteViewProps) {
   };
 
   const handleHide = async () => {
-    // Always close the window immediately even if backend is slow
-    api.updateNote(noteId, { visible: false }).catch(() => {});
+    try {
+      await flushPendingSave({ extraPatch: { visible: false }, syncLbm: true });
+    } catch {
+      api.updateNote(noteId, { visible: false }).catch(() => {});
+    }
     await tauriInvoke('close_note_window', { id: noteId });
   };
 

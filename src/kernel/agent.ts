@@ -462,7 +462,26 @@ export class Agent {
     history: Array<{ role: 'user' | 'assistant'; text: string }>,
     onEvent?: (ev: AgentStreamEvent) => void,
     images?: string[],
+    signal?: AbortSignal,
   ): Promise<KernelResponse> {
+    const notes: string[] = [];
+    const abortResponse = (partialAnswer = ''): KernelResponse => {
+      const resp: KernelResponse = {
+        route: 'fallback',
+        capabilityId: null,
+        notes: [...notes, '请求已取消，已停止后续执行'],
+        aborted: true,
+        result: {
+          answer: partialAnswer || '已取消本次请求。',
+          evidence: [{ grade: 'none', label: '请求已取消' }],
+          confidence: 0,
+          limits: { gaps: ['请求已被取消'] },
+        },
+      };
+      return resp;
+    };
+    if (signal?.aborted) return abortResponse();
+
     if (!this.deps.llm) {
       const fb = await this.fallbackNoLLM(utterance);
       onEvent?.({ type: 'delta', text: fb.result.answer });
@@ -504,7 +523,6 @@ export class Agent {
       onEvent?.({ type: 'status', message: '正在理解你的问题…' });
     }
 
-    const notes: string[] = [];
     if (hasImages) {
       notes.push(`多模态识图模式（${validImages.length} 张图片 · ${activeLLM.label}）`);
     }
@@ -585,6 +603,7 @@ export class Agent {
     };
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      if (signal?.aborted) return abortResponse();
       let res;
       let streamedInRound = false;
       // 最后一轮：仍然挂工具（否则模型会改用原生 DSML 文本格式吐调用意图，
@@ -614,6 +633,7 @@ export class Agent {
               tools: roundTools,
               temperature: 0.35,
               maxTokens: 4096,
+              signal,
             },
             (chunk) => {
               if (!streamedInRound) {
@@ -628,10 +648,14 @@ export class Agent {
             tools: roundTools,
             temperature: 0.35,
             maxTokens: 4096,
+            signal,
           });
         }
         this.noteSuccess();
       } catch (err) {
+        if (signal?.aborted || (err as Error)?.name === 'AbortError') {
+          return abortResponse();
+        }
         // 如果视觉端点不支持 tool_calls + image_url 组合，自动去掉 tools 再直连识图重试一次
         const rawErrMsg = (err as Error).message;
         if (hasImages && round === 0 && roundTools && /400|tool|function|vision|image|multimodal/i.test(rawErrMsg)) {
@@ -640,7 +664,7 @@ export class Agent {
             if (onEvent) {
               res = await activeLLM.chatStream(
                 messages,
-                { temperature: 0.35, maxTokens: 4096 },
+                { temperature: 0.35, maxTokens: 4096, signal },
                 (chunk) => {
                   if (!streamedInRound) {
                     streamedInRound = true;
@@ -650,9 +674,12 @@ export class Agent {
                 },
               );
             } else {
-              res = await activeLLM.chat(messages, { temperature: 0.35, maxTokens: 4096 });
+              res = await activeLLM.chat(messages, { temperature: 0.35, maxTokens: 4096, signal });
             }
           } catch (visionRetryErr) {
+            if (signal?.aborted || (visionRetryErr as Error)?.name === 'AbortError') {
+              return abortResponse();
+            }
             const vm = (visionRetryErr as Error).message.slice(0, 160);
             const visionFailAnswer =
               `识图请求被模型端点拒绝（\`${activeLLM.label}\`）：${vm}\n\n` +
@@ -742,14 +769,17 @@ export class Agent {
             const contRes = onEvent
               ? await activeLLM.chatStream(
                   contMessages,
-                  { temperature: 0.35, maxTokens: 4096 },
+                  { temperature: 0.35, maxTokens: 4096, signal },
                   (chunk) => onEvent({ type: 'delta', text: chunk }),
                 )
-              : await activeLLM.chat(contMessages, { temperature: 0.35, maxTokens: 4096 });
+              : await activeLLM.chat(contMessages, { temperature: 0.35, maxTokens: 4096, signal });
             if (contRes.content.trim()) {
               finalText = `${finalText}${contRes.content}`;
             }
-          } catch {
+          } catch (err) {
+            if (signal?.aborted || (err as Error)?.name === 'AbortError') {
+              return abortResponse(finalText);
+            }
             /* keep already-generated text cleanly */
           }
         }
@@ -766,6 +796,7 @@ export class Agent {
 
       // 逐个执行工具
       for (const call of res.toolCalls) {
+        if (signal?.aborted) return abortResponse();
         const cap = toolNameToCap.get(call.function.name);
         const capId = call.function.name;
 
@@ -841,6 +872,8 @@ export class Agent {
           };
         }
 
+        if (signal?.aborted) return abortResponse();
+
         allEvidence.push(...(result.evidence ?? []));
         if (result.data !== undefined) collectedData.push({ capability: capId, data: result.data });
         onEvent?.({
@@ -868,6 +901,8 @@ export class Agent {
         });
       }
     }
+
+    if (signal?.aborted) return abortResponse(finalText);
 
     if (!finalText) {
       // 用尽轮次还没收敛：不要再把原始 JSON 吐给用户，给一句人话说明 + 已取得的关键信息

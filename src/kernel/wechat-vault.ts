@@ -107,6 +107,10 @@ export interface WechatDailyReportStats {
   topSenders: Array<{ name: string; count: number }>;
   hotWords: string[];
   domains: string[];
+  totalCount?: number;
+  coveredCount?: number;
+  segments?: number;
+  coverageGaps?: string[];
 }
 
 export type LbmArchiveStatus = 'archived' | 'failed' | 'pending';
@@ -664,7 +668,19 @@ export class WechatVaultService {
     skillPrompt?: string,
     chatId?: string,
   ): Promise<WechatDailyReport> {
-    const stats = this.computeChatStats(evs);
+    const uniqueEvs: WechatStandardEvent[] = [];
+    const seenEvKeys = new Set<string>();
+    for (const ev of evs) {
+      const explicitId = (ev.id || '').trim();
+      const key =
+        explicitId ||
+        `${ev.date}|${ev.time}|${ev.sender}|${ev.kind}|${ev.summary}|${ev.body ?? ''}`;
+      if (seenEvKeys.has(key)) continue;
+      seenEvKeys.add(key);
+      uniqueEvs.push(ev);
+    }
+
+    const stats = this.computeChatStats(uniqueEvs);
     const formatEv = (ev: WechatStandardEvent) => {
       if (ev.kind === 'forward') {
         return `- [${ev.time}] [合并转发] ${ev.sender}: ${ev.summary} | 子条目: ${(ev.items ?? []).slice(0, 6).join(' ; ')}`;
@@ -678,31 +694,113 @@ export class WechatVaultService {
       return `- [${ev.time}] ${ev.sender}: ${(ev.body || ev.summary).slice(0, 240)}`;
     };
 
-    const slice = evs.slice(-160);
-    const statsBlock = [
-      `【单群真实统计（脚本统计，零幻觉）】`,
-      `- 群名：${chatName}`,
-      `- 日期：${targetDate}`,
-      `- 消息总量：${stats.messageCount} 条 · 发言人数：${stats.uniqueSenders} 人`,
-      stats.peakHour ? `- 活跃高峰：${stats.peakHour}` : '',
-      stats.topSenders.length ? `- 活跃发言人 Top：${stats.topSenders.map((s) => `${s.name}(${s.count})`).join('、')}` : '',
-      stats.domains.length ? `- 分享链接域名：${stats.domains.join('、')}` : '',
-      stats.hotWords.length ? `- 高频热词：${stats.hotWords.join('、')}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const totalCount = uniqueEvs.length;
+    const CHUNK_SIZE = 120;
+    const MAX_SEGMENTS = 12;
+    const coverageGaps: string[] = [];
+    let coveredCount = 0;
+    let segments = 0;
+    const statsHeader = (coverageDetail: string) =>
+      [
+        `【单群真实统计（脚本统计，零幻觉）】`,
+        `- 群名：${chatName}`,
+        `- 日期：${targetDate}`,
+        `- 消息总量：${stats.messageCount} 条 · 发言人数：${stats.uniqueSenders} 人`,
+        coverageDetail,
+        stats.peakHour ? `- 活跃高峰：${stats.peakHour}` : '',
+        stats.topSenders.length ? `- 活跃发言人 Top：${stats.topSenders.map((s) => `${s.name}(${s.count})`).join('、')}` : '',
+        stats.domains.length ? `- 分享链接域名：${stats.domains.join('、')}` : '',
+        stats.hotWords.length ? `- 高频热词：${stats.hotWords.join('、')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
 
-    const userPayload = `${statsBlock}\n\n【今日聊天记录原文（共 ${evs.length} 条${evs.length > slice.length ? `，展示最近 ${slice.length} 条` : ''}）】\n${slice.map(formatEv).join('\n')}`;
+    let userPayload = '';
+    if (totalCount <= 160) {
+      segments = 1;
+      coveredCount = totalCount;
+      const statsBlock = statsHeader(`- 数据覆盖：${coveredCount}/${totalCount} 条（分 ${segments} 段汇总，未截断）`);
+      userPayload = `${statsBlock}\n\n【今日聊天记录原文（共 ${totalCount} 条，覆盖 ${coveredCount}/${totalCount} 条）】\n${uniqueEvs
+        .map(formatEv)
+        .join('\n')}`;
+    } else {
+      const chunkCount = Math.ceil(totalCount / CHUNK_SIZE);
+      const allChunkIndexes = Array.from({ length: chunkCount }, (_, i) => i);
+      let selectedChunkIndexes = allChunkIndexes;
+      if (chunkCount > MAX_SEGMENTS) {
+        const half = Math.floor(MAX_SEGMENTS / 2);
+        selectedChunkIndexes = [
+          ...allChunkIndexes.slice(0, half),
+          ...allChunkIndexes.slice(chunkCount - half),
+        ];
+        const omittedChunks = chunkCount - MAX_SEGMENTS;
+        const omittedMessages = omittedChunks * CHUNK_SIZE;
+        coverageGaps.push(
+          `中间 ${omittedChunks} 段（约 ${omittedMessages} 条，原始第 ${half * CHUNK_SIZE + 1}-${(chunkCount - half) * CHUNK_SIZE} 条）超过 ${MAX_SEGMENTS} 段上限未纳入`,
+        );
+      }
+
+      const segmentNotes: string[] = [];
+      for (const idx of selectedChunkIndexes) {
+        const start = idx * CHUNK_SIZE;
+        const end = Math.min(totalCount, start + CHUNK_SIZE);
+        const chunk = uniqueEvs.slice(start, end);
+        try {
+          const segRes = await llm.chat(
+            [
+              {
+                role: 'system',
+                content:
+                  '你是群聊日报的分段摘要助手。请从这段真实聊天记录中压缩提炼所有高价值事实，绝不编造。' +
+                  '保留发言人姓名、时间、真实工具/平台/链接、问答、踩坑经验、数据与关键原话。' +
+                  '输出 5-10 条要点，每条尽量简洁但信息完整。',
+              },
+              {
+                role: 'user',
+                content: `群名：${chatName}\n日期：${targetDate}\n原始第 ${start + 1}-${end} 条（共 ${chunk.length} 条）：\n${chunk.map(formatEv).join('\n')}`,
+              },
+            ],
+            { temperature: 0.2, maxTokens: 900 },
+          );
+          const note = (segRes.content || '').trim();
+          if (!note) {
+            coverageGaps.push(`原始第 ${start + 1}-${end} 条（${chunk.length} 条）分段摘要为空`);
+            continue;
+          }
+          segments += 1;
+          coveredCount += chunk.length;
+          segmentNotes.push(`【分段 ${segments} · 原始第 ${start + 1}-${end} 条（${chunk.length} 条）】\n${note}`);
+        } catch (err) {
+          const reason = (err as Error)?.message || '未知错误';
+          coverageGaps.push(`原始第 ${start + 1}-${end} 条（${chunk.length} 条）分段摘要失败：${reason.slice(0, 80)}`);
+        }
+      }
+      if (segments === 0) {
+        throw new Error(`分段摘要全部失败：${coverageGaps.join('；') || '模型未返回内容'}`);
+      }
+
+      const coverageDetail = [
+        `- 数据覆盖：${coveredCount}/${totalCount} 条（分 ${segments} 段汇总）`,
+        coverageGaps.length ? `- 覆盖缺口：${coverageGaps.join('；')}` : `- 覆盖缺口：无`,
+      ].join('\n');
+      const statsBlock = statsHeader(coverageDetail);
+      userPayload = `${statsBlock}\n\n【分段摘要（因原始消息超过 160 条，按每段 ${CHUNK_SIZE} 条分段提炼；共覆盖 ${coveredCount}/${totalCount} 条、${segments} 段）】\n${segmentNotes.join('\n\n')}`;
+    }
+
+    const coverageLine = `> 本次覆盖 ${coveredCount}/${totalCount} 条，分 ${segments} 段汇总${
+      coverageGaps.length ? `；缺口：${coverageGaps.join('；')}` : '；无缺口'
+    }`;
 
     const systemMsg = `你是小葫芦的「单群深度日报助手」（排版与信息密度参考 qianshuixia.org 社群日报）。
 ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
-数据来源声明：本次输入严格仅包含单个微信群「${chatName}」在 ${targetDate} 的真实沉淀记录（${evs.length} 条），不混入任何其他群聊或公众号。
+数据来源声明：本次输入严格仅包含单个微信群「${chatName}」在 ${targetDate} 的真实沉淀记录（去重后 ${totalCount} 条，实际覆盖 ${coveredCount} 条），不混入任何其他群聊或公众号。
 
 严格规则：
 1. 只提炼真实消息，**绝不编造**任何发言人、问答、踩坑、工具名或数字。
 2. 如果该群今天主要是闲聊/水群、没有硬核干货，请在「01 今日主线」里**坦诚直说**，不要硬编深度总结。
 3. 某个维度今天没有对应内容时，**直接省略该小节**（只保留有干货的维度），绝不凑字数。
 4. 保留关键发言人姓名、时间点、真实工具/平台名称与关键原话摘录。
+5. 输入可能是分段摘要，必须同时保留首尾两端的核心事实；若存在覆盖缺口，必须如实说明，绝不假装覆盖全部消息。
 
 固定结构（按需保留有内容的维度）：
 ## 01 今日主线
@@ -722,7 +820,9 @@ ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
 - 整理多轮交锋的核心观点与落点，或对具体产品/模型的吐槽与建议
 
 ## 06 数据与热度
-- 直接呈现上方脚本统计的客观数据（消息量、发言人数、活跃高峰、Top 发言人、高频词/域名）`;
+- 直接呈现上方脚本统计的客观数据（消息量、发言人数、活跃高峰、Top 发言人、高频词/域名）
+- 必须原样保留下面这行覆盖说明（不得改写或省略）：
+${coverageLine}`;
 
     const res = await llm.chat(
       [
@@ -732,8 +832,20 @@ ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
       { temperature: 0.25, maxTokens: 2400 },
     );
 
-    const markdown = res.content.trim();
-    const sourceSummary = `${chatName} · ${stats.messageCount} 条消息 · ${stats.uniqueSenders} 人发言`;
+    stats.totalCount = totalCount;
+    stats.coveredCount = coveredCount;
+    stats.segments = segments;
+    stats.coverageGaps = coverageGaps;
+
+    const rawMarkdown = res.content.trim();
+    const markdown =
+      rawMarkdown.includes(coverageLine) || rawMarkdown.includes(`${coveredCount}/${totalCount}`)
+        ? rawMarkdown
+        : `${rawMarkdown}\n\n${coverageLine}`;
+    const fullCoverage = coveredCount >= totalCount && coverageGaps.length === 0;
+    const sourceSummary = fullCoverage
+      ? `${chatName} · ${stats.messageCount} 条消息 · ${stats.uniqueSenders} 人发言 · 分 ${segments} 段汇总 ${coveredCount}/${totalCount} 条`
+      : `${chatName} · ${stats.messageCount} 条消息 · ${stats.uniqueSenders} 人发言 · 覆盖 ${coveredCount}/${totalCount} 条（省略 ${totalCount - coveredCount} 条）`;
     const reportTitle = `${chatName} · ${targetDate}`;
     const report: WechatDailyReport = {
       id: `wxr_${targetDate}_${Buffer.from(chatId || chatName).toString('hex').slice(0, 10)}_${Date.now().toString(36)}`,

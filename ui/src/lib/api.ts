@@ -12,6 +12,7 @@ export interface KernelResponse {
   route: 'fast' | 'kernel' | 'model' | 'fallback';
   capabilityId: string | null;
   notes?: string[];
+  aborted?: boolean;
   result: {
     answer: string;
     data?: unknown;
@@ -552,6 +553,7 @@ export interface StatusResponse {
   notesCount: number;
   skillsCount?: number;
   wechatCount?: number;
+  wechatReportCount?: number;
   tripsCount?: number;
   todayDigestsCount?: number;
   profileLevel?: number;
@@ -764,10 +766,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(partial),
     }),
-  updateNote: (id: string, patch: Partial<StickyNote> & { syncLbm?: boolean }) =>
+  updateNote: (
+    id: string,
+    patch: Partial<StickyNote> & { syncLbm?: boolean },
+    opts?: { keepalive?: boolean },
+  ) =>
     req<{ note: StickyNote }>(`/api/notes/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(patch),
+      keepalive: opts?.keepalive,
     }),
   deleteNote: (id: string) =>
     req<{ ok: boolean }>(`/api/notes/${encodeURIComponent(id)}`, { method: 'DELETE' }),

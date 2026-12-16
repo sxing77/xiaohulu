@@ -7,7 +7,7 @@ export interface TopNavBarProps {
   activeScene: Scene;
   onSceneChange: (scene: Scene) => void;
   status: StatusResponse | null;
-  wechatCount: number;
+  wechatReportCount: number;
   notesCount: number;
   tripsCount: number;
   activeSchedulesCount: number;
@@ -20,7 +20,7 @@ export function TopNavBar({
   activeScene,
   onSceneChange,
   status,
-  wechatCount,
+  wechatReportCount,
   notesCount,
   tripsCount,
   activeSchedulesCount,
@@ -34,7 +34,7 @@ export function TopNavBar({
     badge?: number;
   }> = [
     { id: 'ask', label: '今日陪伴' },
-    { id: 'wechat', label: '微信日报', badge: wechatCount > 0 ? wechatCount : undefined },
+    { id: 'wechat', label: '微信日报', badge: wechatReportCount > 0 ? wechatReportCount : undefined },
     { id: 'files', label: '便签与记忆', badge: notesCount > 0 ? notesCount : undefined },
     { id: 'travel', label: '旅行地图', badge: tripsCount > 0 ? tripsCount : undefined },
   ];

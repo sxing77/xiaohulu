@@ -563,6 +563,8 @@ async fn open_workbench(app: AppHandle) -> Result<(), String> {
     show_or_create_workbench_inner(&app)
 }
 
+const MAX_RESTORE_VISIBLE_NOTES: usize = 20;
+
 fn restore_visible_notes(app: &AppHandle) {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
@@ -580,7 +582,15 @@ fn restore_visible_notes(app: &AppHandle) {
         notes: Vec<NoteWindowSpec>,
     }
     if let Ok(parsed) = serde_json::from_str::<NotesFile>(&raw) {
-        for note in parsed.notes.into_iter().filter(|n| n.visible).take(6) {
+        let visible_notes: Vec<NoteWindowSpec> =
+            parsed.notes.into_iter().filter(|n| n.visible).collect();
+        let visible_count = visible_notes.len();
+        let restoring_count = visible_count.min(MAX_RESTORE_VISIBLE_NOTES);
+        diag_log(&format!(
+            "restore_visible_notes: visible_count={}, restoring={}",
+            visible_count, restoring_count
+        ));
+        for note in visible_notes.into_iter().take(MAX_RESTORE_VISIBLE_NOTES) {
             let _ = create_or_focus_note_inner(app, &note);
         }
     }

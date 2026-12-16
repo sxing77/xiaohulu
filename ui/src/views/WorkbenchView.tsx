@@ -134,7 +134,7 @@ export function WorkbenchView() {
       if (vaultRes) setVaultStatus(vaultRes);
       setTripsList(tripsRes.items ?? []);
       setWechatCount(st.wechatCount ?? 0);
-      setTripsCount(st.tripsCount ?? 0);
+      setTripsCount(tripsRes.items?.length ?? st.tripsCount ?? 0);
     } catch {
       /* backend starting */
     }
@@ -237,9 +237,35 @@ export function WorkbenchView() {
     void refreshAll();
   }, [refreshAll]);
 
+  // 切回首页（如刚生成微信日报、修改旅行或编辑便签）或关闭设置抽屉（如刚手动执行定时任务）时立刻刷新首页数据
+  const prevSceneRef = useRef(scene);
+  const prevSettingsOpenRef = useRef(settingsOpen);
+  useEffect(() => {
+    const returnedHome = prevSceneRef.current !== 'ask' && scene === 'ask';
+    const closedSettings = prevSettingsOpenRef.current && !settingsOpen;
+    prevSceneRef.current = scene;
+    prevSettingsOpenRef.current = settingsOpen;
+    if (returnedHome || closedSettings) {
+      void refreshAll();
+      void syncDigests();
+    }
+  }, [scene, settingsOpen, refreshAll, syncDigests]);
+
   useEffect(() => {
     void syncDigests();
-    const pull = () => void syncDigests();
+    let lastRefreshAt = 0;
+    let refreshing = false;
+    const pull = () => {
+      void syncDigests();
+      if (refreshing) return;
+      const now = Date.now();
+      if (now - lastRefreshAt < 3000) return;
+      lastRefreshAt = now;
+      refreshing = true;
+      void refreshAll().finally(() => {
+        refreshing = false;
+      });
+    };
     const onVisibility = () => {
       if (!document.hidden) pull();
     };
@@ -253,7 +279,7 @@ export function WorkbenchView() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(timer);
     };
-  }, [syncDigests]);
+  }, [refreshAll, syncDigests]);
 
   // ── Right rail: narrow detection, persistence, drag-to-resize ────────────
   useEffect(() => {
@@ -678,6 +704,7 @@ export function WorkbenchView() {
 
   const activeSchedulesCount = schedules.filter((s) => s.enabled).length;
   const connectedMcpCount = mcpServers.filter((m) => m.connected).length;
+  const wechatReportCount = vaultStatus?.reports?.length ?? status?.wechatReportCount ?? 0;
 
   return (
     <div className="w-full h-full warm-desk-bg text-[var(--ink)] flex flex-col overflow-hidden">
@@ -687,7 +714,7 @@ export function WorkbenchView() {
           activeScene={scene}
           onSceneChange={setScene}
           status={status}
-          wechatCount={wechatCount}
+          wechatReportCount={wechatReportCount}
           notesCount={notes.length}
           tripsCount={tripsCount}
           activeSchedulesCount={activeSchedulesCount}

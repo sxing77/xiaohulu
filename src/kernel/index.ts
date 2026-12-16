@@ -278,6 +278,7 @@ export class Kernel {
     utterance: string,
     onEvent?: (ev: AgentStreamEvent) => void,
     images?: string[],
+    opts?: { signal?: AbortSignal },
   ): Promise<KernelResponse> {
     if (!this.ready) await this.init();
 
@@ -297,7 +298,12 @@ export class Kernel {
       return emptyResp;
     }
 
-    const response = await this.agent.run(trimmed, this.history, onEvent, images);
+    const response = await this.agent.run(trimmed, this.history, onEvent, images, opts?.signal);
+
+    if (response.aborted || opts?.signal?.aborted) {
+      if (opts?.signal?.aborted) response.aborted = true;
+      return response;
+    }
 
     // 证据契约校验
     enforceEvidenceContract(response.capabilityId, response.result, (response.notes ??= []));
