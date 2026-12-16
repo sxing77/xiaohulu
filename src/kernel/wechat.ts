@@ -25,6 +25,8 @@ export interface WechatArticleMeta {
   fetchedAt: string;
   syncedToLbm: boolean;
   charCount: number;
+  fetchStatus?: 'ok' | 'failed';
+  fetchError?: string;
 }
 
 export interface WechatArticleFull extends WechatArticleMeta {
@@ -59,7 +61,7 @@ function parseDshSearchText(raw: string): { engine: string; hits: WechatSearchHi
     if (cur) {
       const urlMatch = line.match(/^\s+URL:\s*(\S+)/i);
       if (urlMatch) {
-        cur.url = urlMatch[1]!.trim();
+        cur.url = normalizeWechatArticleUrl(urlMatch[1]!.trim());
         continue;
       }
       const trimmed = line.trim();
@@ -92,6 +94,82 @@ function sanitizeArticleUrl(input: string): string {
     s = s.split(/[\s，。；、！？]/)[0] ?? s;
   }
   // 去掉 URL 尾部可能粘连的全角/半角标点
+  s = s.replace(/[,.;:!?，。；：！？、）)】」》>'"]+$/, '');
+  return s.trim();
+}
+
+/** 公众号链接里可以安全丢弃的跟踪参数（保留 __biz / mid / idx / sn）。 */
+const MP_TRACKING_PARAMS = new Set([
+  'chksm',
+  'scene',
+  'subscene',
+  'poc_token',
+  'srcid',
+  'sharer_sharetime',
+  'sharer_shareid',
+  'sharer_shareinfo',
+  'sharer_shareinfo_first',
+  'clicktime',
+  'enterid',
+  'ascene',
+  'devicetype',
+  'version',
+  'nettype',
+  'abtest_cookie',
+  'lang',
+  'exportkey',
+  'pass_ticket',
+  'wx_header',
+  'from',
+  'isappinstalled',
+  'key',
+  'uin',
+  'sessionid',
+  'acctmode',
+  'realreporttime',
+  'countrycode',
+]);
+
+/**
+ * 规范化公众号文章 URL：
+ * 1. 去掉模型/用户粘在链接尾部的中英文标点与说明文字；
+ * 2. `http://mp.weixin.qq.com` 统一升级为 `https://`；
+ * 3. 去掉 `#rd` / `#wechat_redirect` 等 hash 片段；
+ * 4. `/s/<id>` 短链去掉全部 query；`/s?__biz=...` 只保留 `__biz/mid/idx/sn`。
+ */
+function normalizeWechatArticleUrl(rawUrl: string): string {
+  let s = sanitizeArticleUrl(rawUrl);
+  if (!s) return '';
+  s = s.replace(/#.*$/, '');
+
+  try {
+    const parsed = new URL(s);
+    if (parsed.hostname.toLowerCase() === 'mp.weixin.qq.com') {
+      parsed.protocol = 'https:';
+      parsed.hash = '';
+      if (/^\/s\/[^/]+/.test(parsed.pathname)) {
+        parsed.search = '';
+      } else if (parsed.pathname === '/s' || parsed.pathname === '/s/') {
+        const kept = new URLSearchParams();
+        for (const [key, value] of parsed.searchParams) {
+          if (key === '__biz' || key === 'mid' || key === 'idx' || key === 'sn') {
+            kept.append(key, value);
+          }
+        }
+        const qs = kept.toString();
+        parsed.search = qs ? `?${qs}` : '';
+      } else {
+        for (const key of [...parsed.searchParams.keys()]) {
+          if (MP_TRACKING_PARAMS.has(key)) parsed.searchParams.delete(key);
+        }
+      }
+      s = parsed.toString();
+    }
+  } catch {
+    /* 保留 sanitize 后的字符串 */
+  }
+
+  s = s.replace(/#.*$/, '');
   s = s.replace(/[,.;:!?，。；：！？、）)】」》>'"]+$/, '');
   return s.trim();
 }
@@ -279,7 +357,7 @@ function parseFetchedWechatMarkdown(rawText: string, fallbackUrl: string): {
     title: titleMatch ? titleMatch[1]!.trim() : '微信公众号文章',
     account: accountMatch ? accountMatch[1]!.trim() : '未知公众号',
     publishedAt: pubMatch ? pubMatch[1]!.trim() : '',
-    url: urlMatch ? sanitizeArticleUrl(urlMatch[1]!) : sanitizeArticleUrl(fallbackUrl),
+    url: urlMatch ? normalizeWechatArticleUrl(urlMatch[1]!) : normalizeWechatArticleUrl(fallbackUrl),
     markdown: normalizeWechatMarkdown(cleaned),
   };
 }
@@ -404,8 +482,9 @@ export class WechatStore {
     url: string,
     llm: LLMClient | null,
   ): Promise<WechatArticleFull> {
-    // 清洗：模型或用户可能把「，抓取文章」这类说明文字粘在 URL 后面
-    const targetUrl = sanitizeArticleUrl(url);
+    // 清洗并规范化：模型或用户可能把「，抓取文章」这类说明文字粘在 URL 后面，
+    // 也可能带上 #rd / http:// / chksm 等冗余参数。
+    const targetUrl = normalizeWechatArticleUrl(url);
     if (!/^https?:\/\/[^\s]+$/i.test(targetUrl)) {
       throw new Error('请输入完整的 http(s):// 文章链接（不要在后面附带说明文字）');
     }
@@ -492,20 +571,27 @@ export class WechatStore {
         .slice(0, 140);
     }
 
-    // Deduplicate by URL or title if already fetched
-    const existing = this.items.find((x) => x.url === parsed.url || (parsed.title !== '微信公众号文章' && x.title === parsed.title));
+    // Deduplicate by normalized URL or title if already fetched
+    const normalizedUrl = normalizeWechatArticleUrl(parsed.url);
+    const existing = this.items.find(
+      (x) =>
+        (normalizedUrl && normalizeWechatArticleUrl(x.url) === normalizedUrl) ||
+        (parsed.title !== '微信公众号文章' && x.title === parsed.title),
+    );
     const id = existing ? existing.id : `wx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const meta: WechatArticleMeta = {
       id,
       title: parsed.title,
       account: parsed.account,
       publishedAt: parsed.publishedAt,
-      url: parsed.url,
+      url: normalizedUrl || parsed.url,
       digest,
       tags,
       fetchedAt: new Date().toISOString(),
       syncedToLbm: existing?.syncedToLbm ?? false,
       charCount: parsed.markdown.length,
+      fetchStatus: 'ok',
+      fetchError: undefined,
     };
 
     await fs.mkdir(this.dir, { recursive: true });
@@ -549,6 +635,9 @@ export class WechatStore {
   async syncToLbm(id: string): Promise<{ ok: boolean; output: string }> {
     const full = await this.get(id);
     if (!full) return { ok: false, output: '文章不存在' };
+    if (full.fetchStatus === 'failed') {
+      return { ok: false, output: '抓取失败的文章尚未取得正文，无法同步 LBM' };
+    }
     const localFile = path.join(this.dir, `${id}.md`);
     const tagLine = full.tags.length > 0 ? `标签：${full.tags.map((t) => `#${t}`).join(' ')}\n` : '';
     const digest = (full.digest || '').trim().slice(0, 600);
@@ -589,7 +678,8 @@ export class WechatStore {
     const urlRe = /https?:\/\/mp\.weixin\.qq\.com\/s[^\s"'<>)\]]+/gi;
 
     for (const m of question.match(urlRe) ?? []) {
-      directUrls.add(m);
+      const normalized = normalizeWechatArticleUrl(m);
+      if (normalized) directUrls.add(normalized);
     }
 
     for (const entry of list) {
@@ -601,11 +691,15 @@ export class WechatStore {
           ? (payloadData as Record<string, unknown>)
           : null;
       const cap = String(obj.capability || dataObj?.tool || dataObj?.mcpServer || '');
+      // dsh_fetch 的真实正文在 `raw` 字段里；之前直接 JSON.stringify(payloadData)
+      // 会把换行转义成 `\n`，导致 parseFetchedWechatMarkdown 识别不到文章。
       const text = typeof payloadData === 'string'
         ? payloadData
-        : typeof (payloadData as { text?: string })?.text === 'string'
+        : typeof (payloadData as { text?: unknown })?.text === 'string'
           ? (payloadData as { text: string }).text
-          : JSON.stringify(payloadData ?? '');
+          : typeof (payloadData as { raw?: unknown })?.raw === 'string'
+            ? (payloadData as { raw: string }).raw
+            : JSON.stringify(payloadData ?? '');
 
       // Case A: dsh_fetch already fetched a WeChat article markdown directly!
       if (cap.includes('dsh_fetch') && (text.includes('engine: wechat') || text.includes('mp.weixin.qq.com'))) {
@@ -621,7 +715,8 @@ export class WechatStore {
       // Case B: dsh_search returned WeChat hits (mp.weixin.qq.com URLs or Sogou WeChat search)
       if (cap.includes('dsh_search') && (text.includes('mp.weixin.qq.com') || text.includes('sogou_wechat'))) {
         for (const m of text.match(urlRe) ?? []) {
-          if (directUrls.size < 3) directUrls.add(m);
+          const normalized = normalizeWechatArticleUrl(m);
+          if (normalized && directUrls.size < 3) directUrls.add(normalized);
         }
         // Also save search-result preview cards for Sogou hits that aren't direct mp URLs yet
         if (text.includes('sogou_wechat') && directUrls.size === 0) {
@@ -644,18 +739,55 @@ export class WechatStore {
       }
     }
 
-    // Fetch up to 2 newly discovered direct mp.weixin.qq.com URLs into the WeChat Reader silently
+    // Fetch up to 2 newly discovered direct mp.weixin.qq.com URLs into the WeChat Reader silently.
+    // 抓取失败也要留下 `fetchStatus: 'failed'` 占位记录（绝不静默丢失，也绝不写入 LBM），
+    // 方便用户在公众号阅读页看到失败原因并一键重试。
     for (const url of [...directUrls].slice(0, 2)) {
-      if (this.items.some((x) => x.url === url)) continue;
+      if (this.items.some((x) => normalizeWechatArticleUrl(x.url) === url && x.fetchStatus !== 'failed')) continue;
       try {
         const art = await this.fetchAndSave(mcpBridge, url, llm);
         captured.push(art);
-      } catch {
-        /* ignore anti-bot / transient fetch errors in background auto-capture */
+      } catch (err) {
+        const saved = await this.saveFailedArticle(url, (err as Error)?.message || '抓取失败');
+        captured.push(saved);
       }
     }
 
     return captured;
+  }
+
+  private async saveFailedArticle(url: string, error: string): Promise<WechatArticleMeta> {
+    const normalized = normalizeWechatArticleUrl(url) || (url || '').trim();
+    const existing = this.items.find((x) => normalizeWechatArticleUrl(x.url) === normalized);
+    if (existing && existing.fetchStatus !== 'failed') {
+      return existing;
+    }
+    const title = normalized || '未命名公众号文章';
+    const digest = `⚠ 自动抓取失败：${error}`;
+    const markdown =
+      `# ${title}\n\n> ⚠ 自动抓取失败：${error}\n\n` +
+      `原文：${normalized}\n\n可点击右上角「重新抓取」再试一次。`;
+    const id = existing ? existing.id : `wx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const meta: WechatArticleMeta = {
+      id,
+      title,
+      account: '待抓取',
+      publishedAt: '',
+      url: normalized,
+      digest,
+      tags: [],
+      fetchedAt: new Date().toISOString(),
+      syncedToLbm: existing?.syncedToLbm ?? false,
+      charCount: markdown.length,
+      fetchStatus: 'failed',
+      fetchError: error,
+    };
+
+    await fs.mkdir(this.dir, { recursive: true });
+    await fs.writeFile(path.join(this.dir, `${id}.md`), markdown, 'utf8');
+    this.items = [meta, ...this.items.filter((x) => x.id !== id)];
+    await this.saveIndex();
+    return meta;
   }
 
   private async saveParsedArticle(
@@ -696,8 +828,11 @@ export class WechatStore {
       }
     }
 
+    const articleUrl = normalizeWechatArticleUrl(parsed.url);
     const existing = this.items.find(
-      (x) => (parsed.url && x.url === parsed.url) || (parsed.title !== '微信公众号文章' && x.title === parsed.title),
+      (x) =>
+        (articleUrl && normalizeWechatArticleUrl(x.url) === articleUrl) ||
+        (parsed.title !== '微信公众号文章' && x.title === parsed.title),
     );
     const id = existing ? existing.id : `wx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const meta: WechatArticleMeta = {
@@ -705,12 +840,14 @@ export class WechatStore {
       title: parsed.title,
       account: parsed.account,
       publishedAt: parsed.publishedAt,
-      url: parsed.url,
+      url: articleUrl,
       digest,
       tags,
       fetchedAt: new Date().toISOString(),
       syncedToLbm: existing?.syncedToLbm ?? false,
       charCount: parsed.markdown.length,
+      fetchStatus: 'ok',
+      fetchError: undefined,
     };
 
     await fs.mkdir(this.dir, { recursive: true });

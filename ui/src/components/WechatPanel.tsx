@@ -24,6 +24,7 @@ import {
   type WechatArticleFull,
   type WechatArticleMeta,
   type WechatDailyReport,
+  type WechatReportFailure,
   type WechatSearchHit,
   type WechatSessionItem,
   type WechatVaultStatusResponse,
@@ -104,6 +105,11 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
   const [reportGroupFilter, setReportGroupFilter] = useState<string>('全部');
   const [toolCatFilter, setToolCatFilter] = useState<string>('全部');
   const [refreshingTools, setRefreshingTools] = useState(false);
+  const [lastRunResult, setLastRunResult] = useState<{
+    succeeded: Array<{ chatName: string; chatId?: string; syncedToLbm?: boolean }>;
+    failed: WechatReportFailure[];
+    skipped: string[];
+  } | null>(null);
 
   // Editable vault config drafts
   const [sourceIdDraft, setSourceIdDraft] = useState('');
@@ -495,11 +501,25 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
           ? [res.report]
           : [];
       const genCount = generatedReports.length || res.generated?.length || 1;
+      const runFailed = res.failed ?? [];
+      const runSkipped = res.skipped ?? [];
+      setLastRunResult({
+        succeeded: generatedReports.map((r) => ({
+          chatName: r.chatName || r.title,
+          ...(r.chatId ? { chatId: r.chatId } : {}),
+          syncedToLbm: r.syncedToLbm,
+        })),
+        failed: runFailed,
+        skipped: runSkipped,
+      });
       const archivedReports = generatedReports.filter((r) => getReportArchiveState(r) === 'archived');
       const failedReports = generatedReports.filter((r) => getReportArchiveState(r) === 'failed');
       const pendingReports = generatedReports.filter((r) => getReportArchiveState(r) === 'pending');
       const unsyncedReports = generatedReports.filter((r) => getReportArchiveState(r) === 'unsynced');
       const skippedHint = res.skipped?.length ? `（跳过今日无消息：${res.skipped.join('、')}）` : '';
+      const failedHint = runFailed.length
+        ? `（${runFailed.length} 个群生成失败：${runFailed.map((f) => f.chatName).join('、')}）`
+        : '';
       const firstError = failedReports[0]?.lbmArchiveError;
       let archiveHint: string;
       if (failedReports.length > 0) {
@@ -515,7 +535,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
         archiveHint = '并已同步归档至 LBM';
       }
       setVaultMsg(
-        `已独立生成 ${genCount} 份单群日报（最新：${res.report.title}）${skippedHint}，${archiveHint}`,
+        `已独立生成 ${genCount} 份单群日报（最新：${res.report.title}）${skippedHint}${failedHint}，${archiveHint}`,
       );
       setVaultView('reports');
     } catch (err) {
@@ -730,7 +750,19 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                         </div>
                         <div className="flex items-center justify-between gap-2 text-[10.5px] text-[#6f685c]">
                           <span className="truncate font-medium">{art.account}</span>
-                          <span className="shrink-0 text-[#969081]">{art.syncedToLbm ? '✓ 摘要已入 LBM' : art.publishedAt.slice(0, 10)}</span>
+                          <span
+                            className={`shrink-0 ${
+                              art.fetchStatus === 'failed'
+                                ? 'text-rose-600 font-semibold'
+                                : 'text-[#969081]'
+                            }`}
+                          >
+                            {art.fetchStatus === 'failed'
+                              ? '⚠ 抓取失败'
+                              : art.syncedToLbm
+                                ? '✓ 摘要已入 LBM'
+                                : art.publishedAt.slice(0, 10)}
+                          </span>
                         </div>
                       </div>
                     );
@@ -778,9 +810,10 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                       </button>
                       <button
                         type="button"
-                        disabled={syncingId === selected.id}
+                        disabled={syncingId === selected.id || selected.fetchStatus === 'failed'}
                         onClick={() => void handleSyncLbm(selected.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                        title={selected.fetchStatus === 'failed' ? '抓取失败的文章尚未取得正文，无法同步 LBM' : undefined}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                           selected.syncedToLbm
                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                             : 'bg-[#fffaf6] hover:bg-[#f6f1e7] border border-[#eee8dc] text-[#302c25]'
@@ -828,6 +861,28 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                   </div>
 
                   <div className="flex-1 overflow-y-auto space-y-3 pr-1 select-text min-w-0">
+                    {selected.fetchStatus === 'failed' && (
+                      <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700">
+                        <div className="leading-relaxed min-w-0">
+                          该文章自动抓取失败
+                          {selected.fetchError ? `：${selected.fetchError}` : ''}。
+                          可稍后点击右侧按钮重新抓取原文。
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!!fetchingUrl}
+                          onClick={() => void handleFetch(selected.url)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          {fetchingUrl ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3 h-3" />
+                          )}
+                          重新抓取
+                        </button>
+                      </div>
+                    )}
                     {selected.digest && (
                       <div className="rounded-xl bg-[#fffaf2] border-l-[3px] border-[#ff9955] px-3.5 py-2.5">
                         <div className="text-[11.5px] font-bold text-[#d97630] mb-1">
@@ -956,6 +1011,63 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                   {vaultMsg}
                 </div>
               )}
+
+              {lastRunResult &&
+                (lastRunResult.succeeded.length > 0 ||
+                  lastRunResult.failed.length > 0 ||
+                  lastRunResult.skipped.length > 0) && (
+                  <div
+                    className={`rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
+                      lastRunResult.failed.length > 0
+                        ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                        : 'border-emerald-200 bg-emerald-50/80 text-emerald-800'
+                    }`}
+                  >
+                    <div className="leading-relaxed min-w-0">
+                      <span className="font-semibold">本次日报：</span>
+                      成功 {lastRunResult.succeeded.length} 个群
+                      {lastRunResult.succeeded.length > 0 && (
+                        <>
+                          （
+                          {lastRunResult.succeeded
+                            .map((s) => `${s.chatName}${s.syncedToLbm === false ? '·未入LBM' : ''}`)
+                            .join('、')}
+                          ）
+                        </>
+                      )}
+                      {lastRunResult.failed.length > 0 && (
+                        <>
+                          {' · '}
+                          <span className="font-semibold text-rose-700">
+                            失败 {lastRunResult.failed.length} 个
+                          </span>
+                          ：{lastRunResult.failed.map((f) => `${f.chatName}（${f.error}）`).join('、')}
+                        </>
+                      )}
+                      {lastRunResult.skipped.length > 0 && (
+                        <>
+                          {' · '}跳过 {lastRunResult.skipped.length} 个：
+                          {lastRunResult.skipped.join('、')}
+                        </>
+                      )}
+                    </div>
+                    {lastRunResult.failed.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={generatingReport}
+                        onClick={() => void handleGenerateReport(lastRunResult.failed.map((f) => f.target))}
+                        className="px-3 py-1 rounded-lg bg-[#ff9955] hover:bg-[#eb7f33] disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        {generatingReport ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3 h-3" />
+                        )}
+                        重试失败群 ({lastRunResult.failed.length})
+                      </button>
+                    )}
+                  </div>
+                )}
 
               {/* Visual Allowlist & Strategy A Config Drawer */}
               {showVaultConfig && (

@@ -667,7 +667,10 @@ async function main() {
               force: fromIsland,
             });
           }
-          if (response.result.answer && response.route !== 'fallback') {
+          if (
+            /mp\.weixin\.qq\.com/i.test(raw) ||
+            (response.result.answer && response.route !== 'fallback')
+          ) {
             void wechatStore.captureFromAgentResponse(raw, response.result.data, mcpBridge, kernel.llmClient);
           }
         } catch (err) {
@@ -707,6 +710,11 @@ async function main() {
             hasImage: images.length > 0,
             imageName: body.imageName,
           });
+        }
+        if (
+          /mp\.weixin\.qq\.com/i.test(raw) ||
+          (response.result.answer && response.route !== 'fallback')
+        ) {
           void wechatStore.captureFromAgentResponse(raw, response.result.data, mcpBridge, kernel.llmClient);
         }
 

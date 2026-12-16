@@ -111,6 +111,13 @@ export interface WechatDailyReportStats {
 
 export type LbmArchiveStatus = 'archived' | 'failed' | 'pending';
 
+export interface WechatReportFailure {
+  target: string;
+  chatName: string;
+  chatId?: string;
+  error: string;
+}
+
 export interface WechatDailyReport {
   id: string;
   date: string;
@@ -778,6 +785,7 @@ ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
   ): Promise<{
     report: WechatDailyReport;
     generated: WechatDailyReport[];
+    failed: WechatReportFailure[];
     skipped: string[];
     reports: WechatDailyReport[];
   }> {
@@ -878,6 +886,7 @@ ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
 
     // Generate 1 independent report per group in parallel batches (max 6 in flight), keeping all batches
     const generated: WechatDailyReport[] = [];
+    const failed: WechatReportFailure[] = [];
     for (let i = 0; i < buckets.length; i += 6) {
       const batch = buckets.slice(i, i + 6);
       const settled = await Promise.allSettled(
@@ -889,11 +898,24 @@ ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
         if (outcome.status === 'fulfilled') {
           generated.push(outcome.value);
         } else {
-          skipped.push(batch[idx]!.chatName);
+          const b = batch[idx]!;
+          failed.push({
+            target: b.chatId || b.chatName,
+            chatName: b.chatName,
+            ...(b.chatId ? { chatId: b.chatId } : {}),
+            error: (outcome.reason as Error)?.message || '生成失败',
+          });
         }
       }
     }
     if (generated.length === 0) {
+      if (failed.length > 0) {
+        throw new WechatVaultDataError(
+          `指定群聊的日报均生成失败：${failed
+            .map((f) => `${f.chatName}（${f.error}）`)
+            .join('；')}。请检查 AI 模型配置后重试。`,
+        );
+      }
       throw new WechatVaultDataError(
         `指定群聊「${resolvedTargets.join('、')}」的日报均生成失败，请检查 AI 模型配置后重试。`,
       );
@@ -926,6 +948,7 @@ ${skillPrompt ? `\n参考技能规范：\n${skillPrompt}\n` : ''}
     return {
       report: generated[0]!,
       generated,
+      failed,
       skipped,
       reports: this.reports,
     };

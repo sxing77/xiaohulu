@@ -247,6 +247,8 @@ export interface WechatArticleMeta {
   fetchedAt: string;
   syncedToLbm: boolean;
   charCount: number;
+  fetchStatus?: 'ok' | 'failed';
+  fetchError?: string;
 }
 
 export interface WechatArticleFull extends WechatArticleMeta {
@@ -342,6 +344,13 @@ export interface WechatDailyReportStats {
 }
 
 export type LbmArchiveStatus = 'archived' | 'failed' | 'pending';
+
+export interface WechatReportFailure {
+  target: string;
+  chatName: string;
+  chatId?: string;
+  error: string;
+}
 
 export interface WechatDailyReport {
   id: string;
@@ -1042,6 +1051,7 @@ export const api = {
       ok: boolean;
       report: WechatDailyReport;
       generated?: WechatDailyReport[];
+      failed?: WechatReportFailure[];
       skipped?: string[];
       reports: WechatDailyReport[];
       tools?: WechatToolRadarSnapshot;
