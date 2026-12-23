@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowRight,
-  Check,
+  Eye, EyeOff,
   Clock,
   Compass,
   Loader2,
@@ -24,6 +24,7 @@ export interface HomeDeskRailProps {
   schedules: ScheduleItem[];
   scheduleRuns: ScheduleRunRecord[];
   trips: TripPlan[];
+  selectedTripId?: string;
   runningScheduleId: string | null;
   compact?: boolean;
   onQuickAddNote: (text: string) => Promise<void>;
@@ -40,6 +41,7 @@ export function HomeDeskRail({
   schedules,
   scheduleRuns,
   trips,
+  selectedTripId,
   runningScheduleId,
   compact = false,
   onQuickAddNote,
@@ -56,7 +58,7 @@ export function HomeDeskRail({
   const groupChats = structuredChats.filter((c) => c.chatType === 'group');
   const todayKey = new Date().toLocaleDateString('sv-SE');
   const todayReports = (vault?.reports ?? []).filter((r) => r.date === todayKey);
-  const activeTrip = trips[0];
+  const activeTrip = trips.find(t=>t.id===selectedTripId) ?? trips[0];
 
   const pendingNotes = notes.filter((n) => n.visible);
   const totalEvents = vault?.structuredDay?.totalEvents ?? vault?.todayEventsCount ?? 0;
@@ -74,7 +76,13 @@ export function HomeDeskRail({
   };
 
   return (
-    <aside className="flex-1 min-h-0 w-full flex flex-col gap-3.5 overflow-y-auto pr-0.5">
+    <aside className="desk-rail flex-1 min-h-0 w-full flex flex-col gap-3.5 overflow-y-auto pr-0.5">
+      <div className="rail-title"><strong>我的案头</strong><button onClick={() => onSelectScene('files')}>全部便签 <ArrowRight size={14}/></button></div>
+      <div className="daily-art">
+        <div className="desk-illustration" role="img" aria-label="小葫芦撑伞散步"/>
+        <div><b>{new Date().toLocaleDateString('zh-CN',{weekday:'long',month:'long',day:'numeric'})}</b>
+        <span>{todayReports.length ? '已整理 ' + todayReports.length + ' 份微信日报' : '今天想记下什么？'}</span></div>
+      </div>
       {/* ── Primary: 今日焦点 ─────────────────────────────────────── */}
       <section
         className={`rounded-[var(--r-panel)] bg-[var(--bg-panel)] shadow-[var(--sh-1)] ${
@@ -82,20 +90,19 @@ export function HomeDeskRail({
         } space-y-4 shrink-0`}
       >
         <div className="space-y-1">
-          <div className="text-[11px] font-semibold tracking-[0.04em] text-[var(--accent-ink)]">今日焦点</div>
           <h2
             className={`${
               compact ? 'text-[19px]' : 'text-[22px]'
             } leading-[1.3] font-bold text-[var(--ink)]`}
           >
-            {pendingNotes.length > 0 ? `${pendingNotes.length} 件事待处理` : '今天没有待办'}
+            {pendingNotes.length > 0 ? `桌面便签 · ${pendingNotes.length}` : '桌面便签'}
           </h2>
         </div>
 
         <div className="space-y-2 max-h-[168px] overflow-y-auto pr-0.5">
           {notes.length === 0 ? (
             <div className="text-[13px] leading-[1.6] text-[var(--ink-3)]">
-              随手记一条，会直接贴到桌面并沉淀进 LBM
+              把接下来要做的事贴在桌面上。
             </div>
           ) : (
             notes.slice(0, 5).map((n) => (
@@ -106,26 +113,16 @@ export function HomeDeskRail({
                 className="w-full flex items-start gap-2.5 text-left group cursor-pointer"
                 title={n.visible ? '当前已贴在桌面，点击收起' : '点击重新贴到桌面'}
               >
-                <span
-                  className={`${
-                    compact ? 'w-[16px] h-[16px]' : 'w-[18px] h-[18px]'
-                  } rounded-full mt-0.5 inline-flex items-center justify-center shrink-0 transition-colors ${
-                    !n.visible
-                      ? 'bg-[var(--accent)] text-white'
-                      : 'border-[1.5px] border-[#d6cfc2] group-hover:border-[var(--accent)]'
-                  }`}
-                >
-                  {!n.visible && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
-                </span>
+                {n.visible ? <Eye size={15} className="shrink-0 mt-0.5 text-[var(--ink-3)]"/> : <EyeOff size={15} className="shrink-0 mt-0.5 text-[var(--ink-3)]"/>}
                 <span
                   className={`${
                     compact ? 'text-[13px]' : 'text-[15px]'
                   } leading-[1.5] line-clamp-1 min-w-0 ${
-                    !n.visible ? 'line-through text-[var(--ink-3)]' : 'text-[var(--ink)]'
+                    !n.visible ? 'text-[var(--ink-3)]' : 'text-[var(--ink)]'
                   }`}
                 >
                   {n.title && n.title !== '新便签'
-                    ? `${n.title}${n.content ? `：${n.content.replace(/\s+/g, ' ')}` : ''}`
+                    ? `${n.title}${n.content && n.content !== n.title ? ` · ${n.content.replace(/\s+/g, ' ')}` : ''}`
                     : n.content.replace(/\s+/g, ' ') || '空白便签'}
                 </span>
               </button>
@@ -144,7 +141,7 @@ export function HomeDeskRail({
             type="text"
             value={quickTodo}
             onChange={(e) => setQuickTodo(e.target.value)}
-            placeholder="记一条待办…"
+            placeholder="写一张新便签…"
             className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[13px] text-[var(--ink)] placeholder:text-[var(--ink-3)]"
           />
           <button
@@ -205,9 +202,9 @@ export function HomeDeskRail({
             <span className="w-[22px] h-[22px] rounded-full bg-[var(--accent-soft)] text-[var(--accent-ink)] inline-flex items-center justify-center shrink-0">
               <Clock className="w-3 h-3" />
             </span>
-            <h2 className="text-[13px] font-semibold text-[var(--ink)] truncate">主动提醒</h2>
+            <h2 className="text-[13px] font-semibold text-[var(--ink)] truncate">定时任务</h2>
             <span className="px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-[var(--bg-sunken)] text-[var(--ink-2)] tnum shrink-0">
-              {schedules.length}
+              {schedules.filter(s => s.enabled).length}
             </span>
           </div>
           <button
@@ -238,7 +235,7 @@ export function HomeDeskRail({
                     {r.name}
                   </span>
                   <span className="font-mono text-[11px] text-[var(--ink-3)] tnum shrink-0">
-                    {r.ranAt.slice(5, 16).replace('T', ' ')}
+                    {new Date(r.ranAt).toLocaleString('zh-CN',{month:'numeric', day:'numeric',hour:'2-digit',minute:'2-digit'})}
                   </span>
                 </div>
                 <div className="text-[12px] text-[var(--ink-2)] line-clamp-1">{r.summary}</div>
@@ -277,7 +274,7 @@ export function HomeDeskRail({
                   ) : (
                     <Play className="w-2.5 h-2.5 fill-current" />
                   )}
-                  {!compact && '立即跑'}
+                  {!compact && '运行'}
                 </button>
               </div>
             ))}

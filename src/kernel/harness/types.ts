@@ -64,6 +64,7 @@ export interface ActiveNoteBrief {
 
 export interface HarnessRuntimeProviders {
   /** Optional provider returning currently pinned desktop sticky notes / todos. */
+  isRecallHidden?: (id: string) => boolean;
   getActiveNotes?: () => ActiveNoteBrief[];
 }
 

@@ -103,6 +103,8 @@ export interface CapabilityHost {
 
 /** 能力收到的一次调用请求。 */
 export interface CapabilityInvocation {
+  /** Local, reversible automatic recall preferences; manual library search stays unfiltered. */
+  isRecallHidden?: (id: string) => boolean;
   /** 用户原话 */
   utterance: string;
   /** 路由解析出的参数（如 city=杭州、query=AI 新闻） */

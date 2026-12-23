@@ -5,6 +5,7 @@
 
 import type { Capability, CapabilityInvocation, CapabilityResult, Evidence } from '../kernel/contract.js';
 import { CapabilityPermission } from '../kernel/contract.js';
+import { planRecall, recallForQuestion } from '../kernel/harness/recall-policy.js';
 import { lbmRecall, lbmSearch } from '../kernel/lbm.js';
 
 export const lbmSearchCapability: Capability = {
@@ -53,6 +54,10 @@ export const lbmSearchCapability: Capability = {
 
   async run(inv: CapabilityInvocation): Promise<CapabilityResult> {
     const refId = typeof inv.params.refId === 'string' ? inv.params.refId.trim() : '';
+    const plan = planRecall(inv.utterance);
+    if (plan.mode === 'live' || (refId && inv.isRecallHidden?.(refId))) {
+      return {answer:'没有可用于此问题的记忆。', confidence:0, evidence:[]};
+    }
     if (refId) {
       // around=0：只展开这一条记录本身。
       // 传 1/2 会把同一 session（如 xiaohulu-tool）里的其他 stash 一并带出来，
@@ -89,7 +94,9 @@ export const lbmSearchCapability: Capability = {
       : inv.utterance.trim();
     const limit = Math.max(3, Math.min(20, Number(inv.params.limit) || 10));
 
-    const hits = await lbmSearch(query, limit);
+    const hits = plan.mode === 'assignment' || plan.mode === 'preference'
+      ? await recallForQuestion(inv.utterance, limit, inv.isRecallHidden)
+      : (await lbmSearch(query, limit)).filter(hit => !inv.isRecallHidden?.(hit.refId));
     if (hits.length === 0) {
       return {
         answer: `在 LBM 外挂记忆库里暂时没有找到与「${query}」匹配的记录。你可以换个更短的关键词，或确认对应的微信同步桥/便签已写入 LBM。`,

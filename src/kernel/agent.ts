@@ -38,6 +38,7 @@ import type { MemoryStore } from './memory.js';
 import { TRACK_LABEL } from './memory.js';
 import type { SkillStore } from './skills.js';
 import type { ProfileStore } from './profile.js';
+import { planRecall } from './harness/recall-policy.js';
 import type { LbmSearchHit } from './lbm.js';
 import { LbmNativeHarness } from './harness/pipeline.js';
 
@@ -545,7 +546,9 @@ export class Agent {
     }
 
     // 召回相关记忆与匹配的 SKILL.md 技能，注入系统提示
-    const recalled = this.deps.memory.recall(utterance, 4);
+    const mode = planRecall(utterance).mode;
+    const live = mode === 'live';
+    const recalled = live ? [] : this.deps.memory.recall(utterance, 4);
     const memoryBlock = recalled.length
       ? recalled.map((m) => `- [${TRACK_LABEL[m.track]}] ${m.text}`).join('\n')
       : '';
@@ -556,9 +559,10 @@ export class Agent {
       notes.push(`命中技能：${skillMatch.matched.map((s) => s.name).join('、')}`);
     }
 
-    const tools = this.deps.registry.list().map(capabilityToTool);
+    const available = this.deps.registry.list().filter(c => !live || !['memory','lbm-search'].includes(c.id));
+    const tools = available.map(capabilityToTool);
     const toolNameToCap = new Map<string, Capability<any, any>>();
-    for (const c of this.deps.registry.list()) {
+    for (const c of available) {
       toolNameToCap.set(c.id.replace(/[^a-zA-Z0-9_]/g, '_'), c);
     }
 
@@ -574,7 +578,9 @@ export class Agent {
       : utterance;
 
     // 零压缩微热窗（0 或 2 轮原文，绝不做有损摘要压缩；完整历史全部无损归档在 LBM）
-    const hotWindowMsgs = this.harness.sliceHotWindow(history);
+    const hotWindowMsgs = this.harness.sliceHotWindow(live
+      ? history.filter(message => message.role === 'user')
+      : history);
     const messages: ChatMessage[] = [
       {
         role: 'system',
@@ -850,6 +856,7 @@ export class Agent {
             result = deniedResult(cap.name, buildActionLabel(cap, params), decision.reason);
           } else {
             const execRes = await this.harness.executeToolSafely(cap, {
+              isRecallHidden: id => this.harness.isRecallHidden(id),
               utterance,
               params,
               host: this.deps.host,
@@ -999,6 +1006,7 @@ export class Agent {
         result = deniedResult(best.cap.name, buildActionLabel(best.cap, {}), decision.reason);
       } else {
         result = await best.cap.run({
+          isRecallHidden: id => this.harness.isRecallHidden(id),
           utterance,
           params: {},
           host: this.deps.host,

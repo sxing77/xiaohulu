@@ -4475,7 +4475,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "xiaohulu"
-version = "2.0.0"
+version = "2.10.1"
 dependencies = [
  "arboard",
  "serde",

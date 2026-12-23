@@ -74,6 +74,10 @@ export class LbmNativeHarness {
     }));
   }
 
+  isRecallHidden(refId: string) {
+    return this.providers.isRecallHidden?.(refId) ?? false;
+  }
+
   /** Stage 1: PreInvocation LBM Auto-Recall + active desktop todos. */
   async preInvoke(utterance: string): Promise<PreInvokeResult> {
     return runPreInvoke(utterance, this.config, this.providers);

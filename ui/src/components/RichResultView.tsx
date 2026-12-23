@@ -403,6 +403,7 @@ function MarkdownProse({
 
   return (
     <div
+      data-prose={compact ? "small" : "normal"}
       className={
         compact
           ? 'min-w-0 max-w-full text-[12px] leading-[1.68] text-[var(--ink-2)]'

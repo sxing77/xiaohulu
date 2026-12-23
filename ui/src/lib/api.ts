@@ -36,8 +36,9 @@ export type StreamEvent =
   | { type: 'done'; response: KernelResponse }
   | { type: 'error'; message: string };
 
-/** 记忆复现条目：pre-invoke 命中里筛出的「你之前问过」 */
+export type RecallFilter = { refId: string; reason: 'stale' | 'irrelevant'; at: number };
 export interface RecallItem {
+  source: string;
   refId: string;
   date: string;
   question: string;
@@ -793,10 +794,10 @@ export const api = {
     }),
   recallDetail: (refId: string) =>
     req<{ ok: boolean; text: string }>(`/api/recall/detail?refId=${encodeURIComponent(refId)}`),
-  dismissRecall: (refId: string) =>
-    req<{ ok: boolean }>('/api/recall/dismiss', {
-      method: 'POST',
-      body: JSON.stringify({ refId }),
+  recallFilters: () => req<{items: RecallFilter[]}>('/api/recall/filters'),
+  filterRecall: (refId: string, reason: RecallFilter['reason'] | null) =>
+    req<{items: RecallFilter[]}>(reason ? '/api/recall/dismiss' : '/api/recall/restore', {
+      method: 'POST', body: JSON.stringify({refId, reason}),
     }),
   getSchedules: () => req<{ items: ScheduleItem[] }>('/api/schedules'),
   saveSchedules: (items: ScheduleItem[]) =>

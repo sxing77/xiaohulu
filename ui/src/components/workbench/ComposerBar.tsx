@@ -1,3 +1,4 @@
+import { MessageCircle, BookOpen, Brain, MapPin, FolderOpen } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ArrowUp, Check, ChevronDown, Eye, ImagePlus, Loader2, Settings2, Square, X } from 'lucide-react';
 import type { AskIntent, StatusResponse } from '../../lib/api';
@@ -262,7 +263,7 @@ export function ComposerBar({
     : '未配置模型';
 
   return (
-    <div className="shrink-0 relative px-5 pt-2 pb-4 z-20">
+    <div className="desk-composer shrink-0 relative z-20">
       <div className="relative w-full">
         {/* @ / Command Palette Popover */}
         {cmdOpen && filteredCmds.length > 0 && (
@@ -308,11 +309,12 @@ export function ComposerBar({
           <div className="flex items-center gap-1 flex-wrap" role="group" aria-label="显式意图模式">
             {INTENT_ORDER.map((key) => {
               const active = intent === key;
+              const Icon = {free:MessageCircle, oa:BookOpen, mem:Brain, trip:MapPin, files:FolderOpen}[key];
               return (
                 <button
                   key={key}
                   type="button"
-                  data-intent={key}
+                  aria-pressed={active} data-intent={key}
                   onClick={() => onIntentChange(key)}
                   className={`inline-flex items-center h-[27px] px-2.5 rounded-[var(--r-ctl)] text-[12px] transition-colors cursor-pointer ${
                     active
@@ -320,7 +322,7 @@ export function ComposerBar({
                       : 'text-[var(--ink-3)] hover:text-[var(--ink)] hover:bg-[var(--bg-sunken)]'
                   }`}
                 >
-                  {INTENT_META[key].label}
+                  <Icon size={14}/>{INTENT_META[key].label}
                 </button>
               );
             })}
@@ -333,11 +335,11 @@ export function ComposerBar({
                 onClick={onOpenWechat}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--r-ctl)] bg-[var(--accent-soft)] hover:bg-[#fbe6d5] text-[var(--accent-ink)] font-medium cursor-pointer"
               >
-                <span>去微信中心</span>
+                <span>打开阅读库</span>
                 <ArrowRight className="w-3 h-3" />
               </button>
             )}
-            <span className="font-mono">Alt+Q 灵动岛</span>
+            <span className="hidden lg:inline">Shift + Enter 换行</span>
           </div>
         </div>
 
@@ -402,6 +404,7 @@ export function ComposerBar({
           )}
 
           <textarea
+            aria-label="提问内容"
             ref={textareaRef}
             rows={1}
             value={value}
@@ -566,7 +569,8 @@ export function ComposerBar({
               ) : (
                 <button
                   type="submit"
-                  className="w-[34px] h-[34px] rounded-full bg-[var(--accent)] hover:bg-[var(--accent-ink)] text-white inline-flex items-center justify-center shadow-[0_6px_14px_-6px_var(--accent)] transition-transform hover:scale-105 cursor-pointer"
+                  disabled={!value.trim() && !attachedImages.length}
+                  className="w-[36px] h-[36px] rounded-xl disabled:opacity-55 bg-[var(--accent)] hover:bg-[var(--accent-ink)] text-white inline-flex items-center justify-center shadow-[0_6px_14px_-6px_var(--accent)] transition-transform hover:scale-105 cursor-pointer"
                   title="发送（Enter）"
                   aria-label="发送"
                 >

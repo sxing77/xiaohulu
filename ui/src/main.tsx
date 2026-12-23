@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
+import './desk.css';
 import { IslandView } from './views/IslandView';
 import { LiveCardView } from './views/LiveCardView';
 import { StickyNoteView } from './views/StickyNoteView';

@@ -1,6 +1,6 @@
 {
   "name": "xiaohulu",
-  "version": "2.0.0",
+  "version": "2.10.1",
   "private": true,
   "description": "小葫芦 2.0 — 灵动岛 + 双活卡片 + 洁净工作台（Tauri v2 + React 19 + Node Kernel + MCP + LBM）",
   "type": "module",

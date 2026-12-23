@@ -1,3 +1,4 @@
+import { Original } from './workbench/MemorySources';
 import { useEffect, useState } from 'react';
 import {
   Database,
@@ -39,6 +40,8 @@ export function FilesPanel({
   const [lbmQuery, setLbmQuery] = useState('');
   const [lbmHits, setLbmHits] = useState<LbmSearchHit[]>([]);
   const [lbmSearching, setLbmSearching] = useState(false);
+  const [detail, setDetail] = useState('');
+  const [searchError, setSearchError] = useState('');
   const [lbmSearchedOnce, setLbmSearchedOnce] = useState(false);
   const [quickMemo, setQuickMemo] = useState('');
   const [memoSaved, setMemoSaved] = useState('');
@@ -48,17 +51,21 @@ export function FilesPanel({
     void api
       .getLbmSpace()
       .then((space) => setLbmSpace(space))
-      .catch(() => {});
+      .catch(() => setSearchError('暂时无法连接记忆库，请稍后重试。'));
   }, []);
 
   const handleLbmSearch = async () => {
     const q = lbmQuery.trim();
     if (!q || lbmSearching) return;
     setLbmSearching(true);
+    setSearchError('');
+    setDetail('');
     setLbmSearchedOnce(true);
     try {
       const res = await api.lbmSearch(q, 14);
       setLbmHits(res.hits ?? []);
+    } catch {
+      setSearchError('记忆检索失败，请重试。');
     } finally {
       setLbmSearching(false);
     }
@@ -85,17 +92,10 @@ export function FilesPanel({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 p-4 sm:p-5 gap-4 overflow-hidden bg-transparent">
-      <header className="flex flex-wrap items-center justify-between pb-3 border-b border-[#e8e3d8] gap-2 shrink-0">
-        <div className="min-w-0">
-          <h1 className="text-[16px] font-bold text-[#302c25] tracking-tight">
-            便签与 LBM 记忆中心
-          </h1>
-          <p className="text-[12px] text-[#8c8578] mt-0.5">
-            管理所有桌面便签待办 · 跨库检索 LBM 长期记忆（含过往对话、公众号摘要与微信聊天沉淀）
-          </p>
-        </div>
-
+    <div className="notes-page scene-page">
+      <header className="page-heading">
+        <h1>便签与记忆</h1>
+        <span>桌面便签与本地记录</span>
         <div className="flex items-center gap-2 shrink-0">
           {lbmSpace?.globalFolder && (
             <button
@@ -118,7 +118,7 @@ export function FilesPanel({
         </div>
       </header>
 
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-0 overflow-hidden">
+      <div className="notes-split">
         {/* Left: Sticky Notes Manager */}
         <section className="lg:col-span-5 min-w-0 rounded-[20px] border border-[#e8e3d8] bg-white p-4 flex flex-col gap-3 min-h-0 shadow-[0_8px_24px_rgba(48,44,37,0.04)]">
           <div className="flex items-center justify-between">
@@ -127,13 +127,13 @@ export function FilesPanel({
                 <StickyNoteIcon className="w-3.5 h-3.5" />
               </span>
               <h2 className="text-[14px] font-semibold text-[#302c25]">
-                桌面便签与待办（{notes.length}）
+                桌面便签 · {notes.length}
               </h2>
             </div>
-            <span className="text-[11px] text-[#969081]">点击眼睛可贴回或收起桌面</span>
+            <span className="text-[11px] text-[#969081]">点眼睛切换可见性</span>
           </div>
 
-          <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
+          <div className="note-papers flex-1 overflow-y-auto space-y-2 pr-0.5">
             {notes.length === 0 ? (
               <div className="py-12 text-center text-[12.5px] text-[#969081] space-y-1">
                 <div>还没有桌面便签</div>
@@ -195,7 +195,7 @@ export function FilesPanel({
               <span className="w-6 h-6 rounded-full bg-[#fff3e6] text-[#d97630] inline-flex items-center justify-center">
                 <Database className="w-3.5 h-3.5" />
               </span>
-              <h2 className="text-[14px] font-semibold text-[#302c25]">LBM 外挂长期记忆库</h2>
+              <h2 className="text-[14px] font-semibold text-[#302c25]">长期记忆</h2>
             </div>
             <span className="text-[11px] text-[#8c8578] font-mono tnum">
               {lbmSummary || (lbmSpace?.available ? 'LBM 全库已连接' : '检测中…')}
@@ -214,7 +214,7 @@ export function FilesPanel({
               type="text"
               value={lbmQuery}
               onChange={(e) => setLbmQuery(e.target.value)}
-              placeholder="搜任何过往记忆、微信沉淀或便签（支持自然语言或关键词）…"
+              placeholder="搜索对话、微信记录或便签…"
               className="flex-1 min-w-0 rounded-xl border border-[#e5dfd5] bg-[#fffaf6] focus:bg-white px-3.5 py-2 text-[12.5px] text-[#302c25] outline-none focus:border-[#ff9955]"
             />
             <button
@@ -229,7 +229,7 @@ export function FilesPanel({
 
           {/* Search Hits or Vault Structure */}
           <div className="flex-1 overflow-y-auto space-y-2 pr-0.5 min-h-0">
-            {lbmHits.length > 0 ? (
+            {lbmSearching ? <p className="loading-line" role="status">正在查找记忆…</p> : searchError ? <p role="alert">{searchError}</p> : lbmHits.length > 0 ? (
               lbmHits.map((h) => (
                 <div
                   key={h.refId}
@@ -244,6 +244,8 @@ export function FilesPanel({
                     </span>
                   </div>
                   <div className="text-[#302c25] leading-relaxed whitespace-pre-wrap">{h.snippet}</div>
+                  <button className="text-[var(--accent-ink)]" onClick={() => setDetail(detail === h.refId ? '' : h.refId)}>{detail === h.refId ? '收起原文' : '查看原文'}</button>
+                  {detail === h.refId && <Original id={h.refId}/>}
                 </div>
               ))
             ) : lbmSearchedOnce ? (
@@ -267,7 +269,7 @@ export function FilesPanel({
               </div>
             ) : (
               <div className="py-8 text-center text-[12px] text-[#969081]">
-                输入关键词即可跨全局库、微信沉淀与便签全文检索
+                在这里查找历史对话、微信记录与便签。
               </div>
             )}
           </div>

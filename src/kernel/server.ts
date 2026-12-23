@@ -167,7 +167,7 @@ async function buildDshSearchView() {
 
 const PORT = Number(process.env.XIAOHULU_PORT || 17865);
 const HOST = '127.0.0.1';
-const KERNEL_VERSION = '2.9.0';
+const KERNEL_VERSION = '2.10.1';
 const MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MB max (covers up to 4 compressed screenshots safely)
 
 class HttpError extends Error {
@@ -396,7 +396,10 @@ async function main() {
   await notesStore.load();
 
   // Wire active desktop sticky notes into the in-process LBM-Native Harness (zero external hook injection)
+  const recallDismissStore = new RecallDismissStore(homeDir);
+  await recallDismissStore.load();
   kernel.setHarnessProviders({
+    isRecallHidden: id => recallDismissStore.has(id),
     getActiveNotes: () =>
       notesStore
         .list()
@@ -415,9 +418,6 @@ async function main() {
 
   const dailyDigestStore = new DailyDigestStore(homeDir);
   await dailyDigestStore.load();
-
-  const recallDismissStore = new RecallDismissStore(homeDir);
-  await recallDismissStore.load();
 
   const travelStore = new TravelStore(homeDir);
   await travelStore.load();
@@ -664,7 +664,7 @@ async function main() {
             fullPrompt,
             (ev) => {
               if (ev.type === 'recall_hits') {
-                const items = pickRecallItems(raw, ev.hits, (id) => recallDismissStore.has(id));
+                const items = pickRecallItems(ev.hits);
                 if (items.length > 0) sendEvent({ type: 'recall', items });
                 return;
               }
@@ -1437,10 +1437,16 @@ async function main() {
         return sendJson(res, 200, out);
       }
 
-      if (req.method === 'POST' && pathname === '/api/recall/dismiss') {
-        const body = await readBody<{ refId?: string }>(req);
-        await recallDismissStore.dismiss(body.refId ?? '');
-        return sendJson(res, 200, { ok: true });
+      if (req.method === 'GET' && pathname === '/api/recall/filters') {
+        return sendJson(res, 200, { items: recallDismissStore.list() });
+      }
+      if (req.method === 'POST' && (pathname === '/api/recall/dismiss' || pathname === '/api/recall/restore')) {
+        const body = await readBody<{ refId?: string; reason?: string }>(req);
+        const id = typeof body.refId === 'string' ? body.refId.trim() : '';
+        if (!/^[a-z0-9_][\w.:-]{0,179}$/i.test(id)) throw new HttpError(400, '无效的记忆编号');
+        await recallDismissStore.update(id, pathname.endsWith('/restore') ? null :
+          body.reason === 'stale' ? 'stale' : 'irrelevant');
+        return sendJson(res, 200, { ok: true, items: recallDismissStore.list() });
       }
 
       // ── Schedules & Proactive Execution History ─────────────

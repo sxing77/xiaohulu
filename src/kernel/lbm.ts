@@ -35,6 +35,14 @@ export interface LbmSearchHit {
   source: string;
   snippet: string;
   rawLine: string;
+  type?: string;
+  speaker?: string;
+  preview?: string;
+  historic?: boolean;
+  project?: string;
+  decisionState?: string;
+  category?: string;
+  origin?: string;
   /** 时间簇日期（YYYY-MM-DD），来自 `lbm search` 的簇标题行 */
   date?: string;
 }
@@ -229,6 +237,8 @@ function parseLbmSearchStdout(stdout: string): LbmSearchHit[] {
     hits.push({
       refId,
       drawer: meta[0] ?? 'chat',
+      type: meta[0]?.split('/')[1] || meta[0],
+      speaker: meta[2]?.toLowerCase(),
       source: meta[1] ?? '',
       snippet: m[3]!.trim(),
       rawLine: line.trim(),
@@ -238,27 +248,66 @@ function parseLbmSearchStdout(stdout: string): LbmSearchHit[] {
   return hits;
 }
 
-export async function lbmSearch(query: string, limit = 10): Promise<LbmSearchHit[]> {
-  const safeQ = sanitizeFtsQuery(query);
-  if (!safeQ) return [];
-  const res = await runLbm(['search', safeQ, '--limit', String(limit)], 8000);
-  if (res.ok) {
-    const hits = parseLbmSearchStdout(res.stdout);
-    if (hits.length > 0) return hits;
+/** Preserve the CLI's relevance order. Clusters are for presentation only. */
+export function parseSearchHits(stdout: string): LbmSearchHit[] | null {
+  let rows: unknown;
+  try { rows = JSON.parse(stdout)?.hits; } catch { return null; }
+  if (!Array.isArray(rows)) return null;
+  const out: LbmSearchHit[] = [];
+  for (const row of rows) {
+    if (!row || typeof row.ref_id !== 'string' || !row.ref_id.trim()) continue;
+    const decisionState = String(row.decision_state ?? row.decision_status ?? '').toLowerCase();
+    if (decisionState && !['active', 'current', 'valid', 'legacy'].includes(decisionState)) continue;
+    const expires = Number(row.expires_at);
+    if (expires > 0 && expires * 1000 <= Date.now()) continue;
+    const states = [row.state, row.status];
+    if (states.some(s => s && !['ok','active','current','valid'].includes(String(s).toLowerCase()))) continue;
+    if (row.revoke || (row.confirmed === false && decisionState !== 'legacy') || row.active === false || row.is_active === false || row.decision_active === false || row.is_decision_active === false ||
+        row.is_superseded || row.is_revoked || row.is_expired ||
+        row.superseded_by || row.superseded || row.revoked || row.expired || row.deleted_at ||
+        row.superseded_at || row.revoked_at || row.invalidated_at || row.is_current === false) continue;
+    const date = new Date(Number(row.ts) * 1000);
+    const type = String(row.source_type || row.kind || '');
+    const snippet = String(row.summary || row.preview || '').trim();
+    if (!snippet) continue;
+    out.push({
+      project: String(row.project || ''), category: String(row.category || ''), decisionState,
+      origin: String(row.source || '').toLowerCase(),
+      refId: row.ref_id, drawer: [row.namespace, type].filter(Boolean).join('/'),
+      type, speaker: String(row.speakers || row.speaker || row.role || row.agent || '').toLowerCase(),
+      snippet, preview: String(row.preview ?? ''), source: String(row.source_path || row.session_id || ''),
+      rawLine: snippet, date: Number.isFinite(date.valueOf()) ? date.toLocaleDateString('sv-SE') : undefined,
+    });
   }
+  return out;
+}
 
-  // Fallback for natural-language Chinese sentences (e.g. "我之前记过的微信同步桥方案")
-  const fallbackQ = buildFallbackOrQuery(safeQ);
-  if (!fallbackQ || fallbackQ === safeQ) return [];
-  const res2 = await runLbm(['search', fallbackQ, '--limit', String(limit)], 8000);
-  if (!res2.ok) return [];
-  return parseLbmSearchStdout(res2.stdout);
+export async function rankedSearch(query: string, limit: number, type?: string): Promise<LbmSearchHit[]> {
+  const q = sanitizeFtsQuery(query);
+  if (!q) return [];
+  const args = ['-limit', String(limit), ...(type ? ['-type', type] : []), q];
+  const res = await runLbm(['search', '-json', ...args]);
+  if (res.ok) {
+    const hits = parseSearchHits(res.stdout);
+    if (hits) return hits;
+    if (!res.stdout.trim().startsWith('{')) return parseLbmSearchStdout(res.stdout);
+  }
+  if (!/unknown flag|flag provided but not defined|unrecognized option/i.test(res.stderr)) return [];
+  const legacy = await runLbm(['search', ...args]);
+  return legacy.ok ? parseLbmSearchStdout(legacy.stdout) : [];
+}
+
+export async function lbmSearch(query: string, limit = 10): Promise<LbmSearchHit[]> {
+  const hits = await rankedSearch(query, limit);
+  if (hits.length) return hits;
+  const fallback = buildFallbackOrQuery(query);
+  return fallback && fallback !== query ? rankedSearch(fallback, limit) : [];
 }
 
 /** Expand a specific LBM ref_id verbatim (`lbm recall <refId> --around <N>`). */
 export async function lbmRecall(refId: string, around = 0): Promise<{ ok: boolean; text: string }> {
   const id = refId.trim();
-  if (!id) return { ok: false, text: '' };
+  if (!/^[a-z0-9_][a-z0-9_:.-]{0,179}$/i.test(id)) return { ok: false, text: '' };
   const safeAround = Math.max(0, Math.min(5, around));
   const res = await runLbm(['recall', id, '--around', String(safeAround)], 8000);
   let text = res.ok ? res.stdout.trim() : '';

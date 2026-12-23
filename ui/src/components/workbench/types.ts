@@ -1,7 +1,7 @@
 import type { AskIntent, KernelResponse, RecallItem } from '../../lib/api';
 import { markdownToPlainOneLine } from '../../lib/markdown';
 
-export type Scene = 'ask' | 'wechat' | 'files' | 'travel';
+export type Scene = 'ask' | 'wechat' | 'articles' | 'files' | 'travel';
 
 export type SettingsTab = 'models' | 'mcp' | 'skills' | 'cron';
 
@@ -38,7 +38,7 @@ export const INTENT_META: Record<
   free: {
     label: '自由问',
     shortLabel: '自由问',
-    placeholder: '问点什么… 输入 @ 或 / 唤起命令，支持 Ctrl+V 粘贴截图',
+    placeholder: '问点什么，或粘贴一张截图…',
   },
   oa: {
     label: '搜公众号',
@@ -46,13 +46,13 @@ export const INTENT_META: Record<
     placeholder: '输入关键词或粘贴公众号文章链接，优先检索并全文抓取…',
   },
   mem: {
-    label: '查记忆/微信',
-    shortLabel: '查记忆/微信',
+    label: '查记忆',
+    shortLabel: '查记忆',
     placeholder: '检索个人 LBM 记忆、历史便签或微信聊天沉淀…',
   },
   trip: {
-    label: '做行程/地图',
-    shortLabel: '做行程/地图',
+    label: '做行程',
+    shortLabel: '做行程',
     placeholder: '规划多日行程、查询高德周边 POI 或两地通勤路线…',
   },
   files: {

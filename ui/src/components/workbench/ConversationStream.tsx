@@ -1,3 +1,4 @@
+import { MemoryControl, MemoryNotice, MemorySources, useMemoryFilters } from './MemorySources';
 import { useState } from 'react';
 import {
   ArrowDown,
@@ -20,7 +21,6 @@ import {
   dedupeEvidence,
   type AskIntent,
   type PendingDigestArchiveSummary,
-  type RecallItem,
   type StatusResponse,
 } from '../../lib/api';
 import { INTENT_META, makeOneLineSummary, type ChatTurn, type Scene } from './types';
@@ -49,7 +49,6 @@ export interface ConversationStreamProps {
   onDeleteTurn: (turn: ChatTurn) => Promise<void>;
   onPopToLiveCard: (turn: ChatTurn) => Promise<void>;
   onTurnToNote: (title: string, content: string) => Promise<void>;
-  onDismissRecall: (turnId: string, refId: string) => void;
   onSelectScene: (scene: Scene) => void;
   onPickPrompt: (prompt: string, intent?: AskIntent) => void;
   railHidden: boolean;
@@ -57,10 +56,10 @@ export interface ConversationStreamProps {
 }
 
 const STARTER_PROMPTS: Array<{ text: string; intent: AskIntent }> = [
-  { text: '帮我梳理今天 LBM 记忆和微信聊天里的待办与重点', intent: 'mem' },
-  { text: '查一下今天值得关注的科技与财经要闻', intent: 'free' },
-  { text: '检索近期公众号关于本地知识库沉淀的好文', intent: 'oa' },
-  { text: '查一下我之前在 LBM 里记过的想法与待跟进事项', intent: 'mem' },
+  { text: '从今天的微信里整理待办', intent: 'mem' },
+  { text: '今天有哪些科技新闻？', intent: 'free' },
+  { text: '搜一搜个人知识库的好文章', intent: 'oa' },
+  { text: '我上次记下了哪些想法？', intent: 'mem' },
 ];
 
 function timeGreeting(): string {
@@ -76,153 +75,6 @@ function BotAvatar() {
     <span className="w-[30px] h-[30px] rounded-full bg-[var(--bg-panel)] shadow-[var(--sh-ctl)] inline-flex items-center justify-center shrink-0 mt-0.5">
       <GourdIcon className="w-[18px] h-[18px]" />
     </span>
-  );
-}
-
-function relativeDayLabel(date: string): string {
-  const t = Date.parse(`${date}T00:00:00`);
-  if (!Number.isFinite(t)) return '';
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const days = Math.max(0, Math.round((today.getTime() - t) / 86_400_000));
-  if (days === 0) return '今天';
-  if (days === 1) return '昨天';
-  return `${days} 天前`;
-}
-
-function splitArchivedQA(raw: string): { q: string; a: string } | null {
-  const clean = raw
-    .replace(/^=== Segment[^\n]*\n?/gm, '')
-    .replace(/\[ref:[^\]]*\]\s*/g, '')
-    .replace(/^\[?小葫芦问答\]?[：:]?\s*/m, '')
-    .trim();
-  const m = clean.match(/问[：:]([\s\S]*?)\n\s*答[：:]([\s\S]*)$/);
-  if (!m) return null;
-  return { q: m[1]!.trim(), a: m[2]!.trim() };
-}
-
-/** 记忆复现：把「你之前问过」的一条旧问答摆在新答案上方，默认折叠成一行。 */
-function RecallStrip({ items, onDismiss }: { items: RecallItem[]; onDismiss: (refId: string) => void }) {
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [details, setDetails] = useState<Record<string, string>>({});
-  const [loadingId, setLoadingId] = useState<string | null>(null);
-
-  if (items.length === 0) return null;
-
-  const toggle = async (refId: string) => {
-    if (openId === refId) {
-      setOpenId(null);
-      return;
-    }
-    setOpenId(refId);
-    if (details[refId] !== undefined) return;
-    setLoadingId(refId);
-    try {
-      const out = await api.recallDetail(refId);
-      setDetails((prev) => ({ ...prev, [refId]: out.ok ? out.text : '' }));
-    } catch {
-      setDetails((prev) => ({ ...prev, [refId]: '' }));
-    } finally {
-      setLoadingId(null);
-    }
-  };
-
-  return (
-    <div className="space-y-2">
-      {items.map((item) => {
-        const open = openId === item.refId;
-        const shortDate = item.date ? item.date.slice(5) : '';
-
-        if (!open) {
-          return (
-            <div
-              key={item.refId}
-              className="rounded-[var(--r-card)] bg-[var(--bg-sunken)] px-3.5 py-2.5 flex items-center gap-2.5"
-            >
-              <span className="px-2 py-0.5 rounded-full bg-[var(--bg-panel)] text-[11px] font-medium text-[var(--ink-3)] shrink-0">
-                记忆
-              </span>
-              {shortDate && (
-                <span className="font-mono text-[11px] text-[var(--ink-3)] tnum shrink-0">{shortDate}</span>
-              )}
-              <span className="text-[13px] text-[var(--ink-2)] truncate flex-1">你问过：{item.question}</span>
-              <button
-                type="button"
-                onClick={() => void toggle(item.refId)}
-                className="text-[12px] font-semibold text-[var(--accent-ink)] shrink-0 cursor-pointer"
-              >
-                展开
-              </button>
-              <button
-                type="button"
-                onClick={() => onDismiss(item.refId)}
-                className="text-[12px] text-[var(--ink-3)] hover:text-[var(--ink)] shrink-0 cursor-pointer transition-colors"
-              >
-                别再提
-              </button>
-            </div>
-          );
-        }
-
-        const detail = details[item.refId];
-        const qa = detail ? splitArchivedQA(detail) : null;
-
-        return (
-          <div key={item.refId} className="rounded-[var(--r-card)] bg-[var(--bg-sunken)] px-4 py-3 space-y-2">
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded-full bg-[var(--bg-panel)] text-[11px] font-medium text-[var(--ink-3)]">
-                记忆
-              </span>
-              <span className="font-mono text-[11px] text-[var(--ink-3)] tnum">
-                {item.date}
-                {relativeDayLabel(item.date) ? ` · ${relativeDayLabel(item.date)}` : ''}
-              </span>
-              {item.stale && (
-                <span className="px-2 py-0.5 rounded-full bg-[#f6efe2] text-[11px] text-[var(--ink-3)]">可能已过期</span>
-              )}
-              <span className="ml-auto flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => void toggle(item.refId)}
-                  className="text-[12px] font-semibold text-[var(--accent-ink)] cursor-pointer"
-                >
-                  收起
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDismiss(item.refId)}
-                  className="text-[12px] text-[var(--ink-3)] hover:text-[var(--ink)] cursor-pointer transition-colors"
-                >
-                  别再提这条
-                </button>
-              </span>
-            </div>
-
-            {loadingId === item.refId && detail === undefined ? (
-              <div className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-3)]">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                <span>正在读取原文…</span>
-              </div>
-            ) : qa ? (
-              <>
-                <div className="text-[13.5px] leading-[1.7] text-[var(--ink-2)]">
-                  <span className="text-[var(--ink-3)]">问：</span>
-                  {qa.q}
-                </div>
-                <div className="text-[13.5px] leading-[1.7] text-[var(--ink-2)] max-h-[260px] overflow-y-auto whitespace-pre-wrap">
-                  <span className="text-[var(--ink-3)]">答：</span>
-                  {qa.a}
-                </div>
-              </>
-            ) : (
-              <div className="text-[13.5px] leading-[1.7] text-[var(--ink-2)] max-h-[260px] overflow-y-auto whitespace-pre-wrap">
-                {detail || '原文读取失败，这条记忆可能已被归档清理。'}
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </div>
   );
 }
 
@@ -246,11 +98,11 @@ export function ConversationStream({
   onDeleteTurn,
   onPopToLiveCard,
   onTurnToNote,
-  onDismissRecall,
   onPickPrompt,
   railHidden,
   onToggleRail,
 }: ConversationStreamProps) {
+  const memory = useMemoryFilters();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notedId, setNotedId] = useState<string | null>(null);
 
@@ -279,17 +131,9 @@ export function ConversationStream({
   return (
     <div className="relative flex-1 min-h-0 flex flex-col">
       {/* Stage Header */}
-      <div className="shrink-0 px-6 pt-5 pb-3 flex items-end justify-between gap-3 flex-wrap">
-        <div className="min-w-0">
-          <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--ink)] leading-tight">
-            {timeGreeting()}
-          </h1>
-          <p className="text-[13px] text-[var(--ink-3)] mt-1">
-            {todayDateStr} · 随手贴图、追问微信沉淀、找 LBM 记忆或管理桌面便签
-          </p>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+      <div className="thread-bar">
+        <div className="thread-date"><strong>今天</strong><span>{todayDateStr}</span></div>
+        <div className="flex items-center gap-1 flex-wrap">
           {pendingDigestArchives.length > 0 && (
             <span
               title={pendingDigestArchives
@@ -334,30 +178,25 @@ export function ConversationStream({
                 onClick={onCollapseAll}
                 className="px-2.5 py-1 rounded-[var(--r-ctl)] text-[12px] text-[var(--ink-3)] hover:text-[var(--ink)] hover:bg-[var(--bg-sunken)] transition-colors cursor-pointer"
               >
-                全部折叠
+                折叠
               </button>
               <button
                 type="button"
                 onClick={onExpandAll}
                 className="px-2.5 py-1 rounded-[var(--r-ctl)] text-[12px] text-[var(--ink-3)] hover:text-[var(--ink)] hover:bg-[var(--bg-sunken)] transition-colors cursor-pointer"
               >
-                全部展开
+                展开
               </button>
               <button
                 type="button"
                 onClick={() => void onArchiveClear()}
                 className="px-2.5 py-1 rounded-[var(--r-ctl)] bg-[var(--accent-soft)] hover:bg-[#fbe6d5] text-[12px] text-[var(--accent-ink)] font-medium transition-colors cursor-pointer"
               >
-                归档清空
+                归档并清空
               </button>
             </div>
           )}
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--r-ctl)] bg-[var(--bg-panel)] shadow-[var(--sh-ctl)] text-[12px] text-[var(--ink-3)] tnum">
-            <span>LBM 记忆库</span>
-            <strong className="text-[var(--ink)] font-semibold">
-              {status?.lbm.available ? '就绪' : '待连'}
-            </strong>
-          </div>
+          <MemoryControl memory={memory} online={status?.lbm.available} />
           <button
             type="button"
             onClick={onToggleRail}
@@ -371,33 +210,21 @@ export function ConversationStream({
         </div>
       </div>
 
+      <MemoryNotice memory={memory} />
       {/* Scrollable Companion Stream */}
       <div
         ref={chatScrollRef}
         onScroll={onChatScroll}
         className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-6 pb-4"
       >
-        <div className="w-full space-y-5">
+        <div className="thread-content w-full space-y-5">
           {turns.length === 0 ? (
-            <div className="flex items-start gap-3 py-4">
-              <BotAvatar />
-              <div className="min-w-0 space-y-3">
-                <div className="text-[15px] leading-[1.72] text-[var(--ink-2)] max-w-[640px] [word-break:keep-all]">
-                  随时问我任何事，或者直接 <span className="font-mono text-[var(--accent-ink)] font-medium">Ctrl+V</span> 粘贴截图让我识别。右边的案头已经同步好你的<strong className="font-semibold text-[var(--ink)]">本机微信日报</strong>、<strong className="font-semibold text-[var(--ink)]">桌面便签待办</strong>和<strong className="font-semibold text-[var(--ink)]">主动定时记录</strong>，点一下就能接着聊。
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {STARTER_PROMPTS.map((item) => (
-                    <button
-                      key={item.text}
-                      type="button"
-                      onClick={() => onPickPrompt(item.text, item.intent)}
-                      className="px-3 py-1.5 rounded-[var(--r-ctl)] bg-[var(--bg-sunken)] hover:bg-[var(--accent-soft)] text-[12px] text-[var(--ink-2)] hover:text-[var(--accent-ink)] transition-colors cursor-pointer text-left"
-                    >
-                      {item.text}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <div className="welcome">
+              <GourdIcon className="w-14 h-14"/>
+              <h1>{timeGreeting().split('，')[0]}，想聊点什么？</h1>
+              <p>直接提问，或按 Ctrl + V 粘贴截图。</p>
+              <div>{STARTER_PROMPTS.map(({text,intent}) =>
+                <button key={text} onClick={() => onPickPrompt(text,intent)}>{text}<ChevronRight size={15}/></button>)}</div>
             </div>
           ) : (
             <div className="space-y-5 pb-2">
@@ -427,7 +254,7 @@ export function ConversationStream({
                             {intentLabel}
                           </span>
                         )}
-                        <span className="text-[13px] font-semibold text-[var(--ink)] truncate max-w-[230px] shrink-0">
+                        <span className="text-[13px] font-semibold text-[var(--ink)] truncate max-w-[min(230px,48%)]">
                           {t.question}
                         </span>
                         <span className="text-[12px] text-[var(--ink-3)] truncate">— {brief}</span>
@@ -457,7 +284,7 @@ export function ConversationStream({
                 const evidence = t.response ? dedupeEvidence(t.response.result.evidence) : [];
 
                 return (
-                  <article key={t.id} className="space-y-4">
+                  <article key={t.id} className="chat-turn space-y-4">
                     {/* User Bubble — right aligned, tinted */}
                     <div className="flex justify-end">
                       <div className="max-w-[560px] min-w-0">
@@ -501,7 +328,7 @@ export function ConversationStream({
 
                       <div className="flex-1 min-w-0 space-y-3">
                         {t.recalls && t.recalls.length > 0 && (
-                          <RecallStrip items={t.recalls} onDismiss={(refId) => onDismissRecall(t.id, refId)} />
+                          <MemorySources items={t.recalls} memory={memory} />
                         )}
 
                         {t.streaming && t.statusText && (

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FilesPanel } from '../components/FilesPanel';
 import { TravelPanel } from '../components/TravelPanel';
+import type { ReadingPosition } from '../components/travel/route';
 import { WechatPanel } from '../components/WechatPanel';
 import { ComposerBar } from '../components/workbench/ComposerBar';
 import { ConversationStream } from '../components/workbench/ConversationStream';
@@ -35,9 +36,9 @@ const RAIL_WIDTH_KEY = 'xhl.rail.width';
 const RAIL_COLLAPSED_KEY = 'xhl.rail.collapsed';
 const RAIL_MIN = 300;
 const RAIL_MAX = 560;
-const RAIL_DEFAULT = 424;
+const RAIL_DEFAULT = 322;
 const STAGE_MIN = 520;
-const NARROW_QUERY = '(max-width: 1099px)';
+const NARROW_QUERY = '(max-width: 979px)';
 
 function readRailWidth(): number {
   const v = Number(localStorage.getItem(RAIL_WIDTH_KEY));
@@ -53,6 +54,7 @@ export function WorkbenchView() {
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
   const [vaultStatus, setVaultStatus] = useState<WechatVaultStatusResponse | null>(null);
   const [tripsList, setTripsList] = useState<TripPlan[]>([]);
+  const travelPosition = useRef<ReadingPosition | null>(null);
   const [notes, setNotes] = useState<StickyNote[]>([]);
   const [wechatCount, setWechatCount] = useState(0);
   const [tripsCount, setTripsCount] = useState(0);
@@ -434,12 +436,6 @@ export function WorkbenchView() {
     setTurns((prev) => prev.filter((x) => x.id !== turn.id));
   };
 
-  const handleDismissRecall = (turnId: string, refId: string) => {
-    void api.dismissRecall(refId).catch(() => {});
-    setTurns((prev) =>
-      prev.map((t) => (t.id === turnId ? { ...t, recalls: (t.recalls ?? []).filter((r) => r.refId !== refId) } : t)),
-    );
-  };
 
   // ── Image Attachments ───────────────────────────────────────────────────
   const appendAttachedImages = async (files: FileList | File[]) => {
@@ -727,11 +723,11 @@ export function WorkbenchView() {
           {scene === 'ask' && (
             <div
               ref={askRowRef}
-              className="flex-1 min-h-0 min-w-0 flex p-4 sm:p-5 overflow-hidden relative"
+              className="ask-desk flex-1 min-h-0 min-w-0 flex overflow-hidden relative"
             >
               {/* Left: Warm Companion Stage */}
               <div
-                className={`flex-1 min-h-0 min-w-0 rounded-[var(--r-panel)] bg-gradient-to-b from-[#fffdf8] to-[#fffaf1] shadow-[var(--sh-1)] flex flex-col relative overflow-hidden transition-shadow ${
+                className={`flex-1 min-h-0 min-w-0 rounded-[var(--r-panel)] bg-white shadow-[var(--sh-1)] flex flex-col relative overflow-hidden transition-shadow ${
                   dragOverAsk ? 'ring-2 ring-[var(--accent)]/50' : ''
                 }`}
                 onDragOver={(e) => {
@@ -777,7 +773,6 @@ export function WorkbenchView() {
                   onDeleteTurn={handleDeleteTurn}
                   onPopToLiveCard={popToLiveCard}
                   onTurnToNote={turnToNote}
-                  onDismissRecall={handleDismissRecall}
                   onSelectScene={setScene}
                   onPickPrompt={(prompt, intent) => {
                     setAskInput(prompt);
@@ -804,7 +799,7 @@ export function WorkbenchView() {
                     const res = await api.switchActiveModel(baseURL, model);
                     if (res.ok && res.status) setStatus(res.status);
                   }}
-                  onOpenWechat={() => setScene('wechat')}
+                  onOpenWechat={() => setScene('articles')}
                   onCreateNote={createDesktopNote}
                   onSubmit={handleAsk}
                   onStop={handleStopAsk}
@@ -849,6 +844,7 @@ export function WorkbenchView() {
                       schedules={schedules}
                       scheduleRuns={scheduleRuns}
                       trips={tripsList}
+                      selectedTripId={travelPosition.current?.id}
                       runningScheduleId={runningScheduleId}
                       compact={railWidth < 400}
                       onQuickAddNote={quickAddHomeNote}
@@ -888,6 +884,7 @@ export function WorkbenchView() {
                       schedules={schedules}
                       scheduleRuns={scheduleRuns}
                       trips={tripsList}
+                      selectedTripId={travelPosition.current?.id}
                       runningScheduleId={runningScheduleId}
                       onQuickAddNote={quickAddHomeNote}
                       onToggleNote={toggleNoteVisible}
@@ -908,7 +905,7 @@ export function WorkbenchView() {
             </div>
           )}
 
-          {scene === 'wechat' && <WechatPanel onCountChange={setWechatCount} />}
+          {(scene === 'wechat' || scene === 'articles') && <WechatPanel subTab={scene === 'articles' ? 'oa' : 'vault'} onCountChange={setWechatCount} />}
 
           {scene === 'files' && (
             <FilesPanel
@@ -920,7 +917,7 @@ export function WorkbenchView() {
             />
           )}
 
-          {scene === 'travel' && <TravelPanel onCountChange={setTripsCount} />}
+          {scene === 'travel' && <TravelPanel position={travelPosition} onCountChange={setTripsCount} onSettings={()=>openSettings('mcp')} />}
         </main>
 
         <SettingsDrawer

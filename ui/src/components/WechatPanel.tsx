@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Database,
@@ -66,8 +66,13 @@ function reportArchiveSuffix(rep: WechatDailyReport, scope: 'list' | 'detail'): 
   return '· 本地已保存，未同步 LBM';
 }
 
-export function WechatPanel({ onCountChange }: { onCountChange?: (count: number) => void }) {
-  const [subTab, setSubTab] = useState<'oa' | 'vault'>('vault');
+export function WechatPanel({ subTab, onCountChange }: { subTab: 'oa' | 'vault'; onCountChange?: (count: number) => void }) {
+  const [vaultLoading, setVaultLoading] = useState(true);
+  const [listLoading, setListLoading] = useState(true);
+  const [reading, setReading] = useState(false);
+  const [showSync, setShowSync] = useState(false);
+  const articleRequest = useRef(0);
+  useEffect(() => setReading(false), [subTab]);
 
   // ── Sub-tab 1: Official Account Reader ──────────────────────
   const [articles, setArticles] = useState<WechatArticleMeta[]>([]);
@@ -124,19 +129,24 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
   const [cleanupDraft, setCleanupDraft] = useState(true);
 
   const loadList = async () => {
+    setListLoading(true);
     try {
       const res = await api.listWechatArticles();
       setArticles(res.items);
       onCountChange?.(res.items.length);
-      if (res.items.length > 0 && !selected) {
-        void openArticle(res.items[0]!.id);
+      if (!res.items.length) {
+        articleRequest.current++;
+        setSelected(null);
+        setLoadingArticle(false);
+      } else {
+        void openArticle(res.items.find(a => a.id === selected?.id)?.id ?? res.items[0]!.id);
       }
-    } catch {
-      /* ignore */
-    }
+    } catch { setStatusMsg('文章列表读取失败，请刷新重试'); }
+    finally { setListLoading(false); }
   };
 
   const loadVault = async () => {
+    setVaultLoading(true);
     try {
       const st = await api.getWechatVaultStatus();
       setVault(st);
@@ -152,29 +162,35 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
         setRedactDraft(st.config.privacy.redactSensitive !== false);
         setCleanupDraft(st.config.cleanupOldSnapshots !== false);
       }
-      if (st.reports.length > 0 && !activeReport) {
-        setActiveReport(st.reports[0]!);
-      }
+      setActiveReport(prev => st.reports.find(r => r.id === prev?.id) ?? st.reports[0] ?? null);
+      setVaultMsg(prev => prev.startsWith('读取微信同步桥状态失败') ? '' : prev);
       if (st.error) {
         setVaultMsg(`同步桥状态异常：${st.error}`);
       }
     } catch (err) {
-      setVaultMsg(`读取微信同步桥状态失败：${(err as Error).message}`);
-    }
+      const reason = (err as Error).message;
+      setVaultMsg(reason === 'Failed to fetch' ? '读取微信同步桥状态失败，请检查本机服务是否已启动。' : '读取微信同步桥状态失败。' + reason);
+    } finally { setVaultLoading(false); }
   };
 
+  const opened = useRef(new Set<string>());
   useEffect(() => {
-    void loadList();
-    void loadVault();
-  }, []);
+    if (opened.current.has(subTab)) return;
+    opened.current.add(subTab);
+    void (subTab === 'oa' ? loadList() : loadVault());
+  }, [subTab]);
 
   const openArticle = async (id: string) => {
+    const seq = ++articleRequest.current;
+    setStatusMsg(prev => prev.startsWith('文章读取失败') ? '' : prev);
     setLoadingArticle(true);
     try {
       const res = await api.getWechatArticle(id);
-      setSelected(res.article);
+      if (seq === articleRequest.current) setSelected(res.article);
+    } catch {
+      if (seq === articleRequest.current) setStatusMsg('文章读取失败，请重选文章或刷新列表。');
     } finally {
-      setLoadingArticle(false);
+      if (seq === articleRequest.current) setLoadingArticle(false);
     }
   };
 
@@ -572,35 +588,20 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
     : articles;
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 p-4 sm:p-5 gap-3.5 overflow-hidden bg-transparent">
-      <header className="flex flex-wrap items-center justify-between pb-3 border-b border-[#eee8dc] gap-2 min-w-0 shrink-0">
-        <div className="min-w-0 flex-1">
-          <h1 className="text-[16px] font-bold text-[#302c25] tracking-tight truncate">微信中心（公众号阅读 &amp; 聊天沉淀日报）</h1>
-          <p className="text-[12px] text-[#6f685c] mt-0.5 truncate">
-            公众号全文本地防删存档（LBM 仅存 30 秒摘要） · 本地聊天标准化沉淀（支持合并转发 + 方案 A 截图 OCR/WebP）
-          </p>
-        </div>
-
-        <div className="flex items-center gap-1 bg-[#f1ecdf] p-1 rounded-xl text-xs shrink-0">
-          <button
-            type="button"
-            onClick={() => setSubTab('oa')}
-            className={`px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors whitespace-nowrap ${
-              subTab === 'oa' ? 'bg-[#302c25] text-white shadow-xs font-semibold' : 'text-[#6f685c] hover:text-[#302c25]'
-            }`}
-          >
-            公众号阅读 ({articles.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('vault')}
-            className={`px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors whitespace-nowrap ${
-              subTab === 'vault' ? 'bg-[#302c25] text-white shadow-xs font-semibold' : 'text-[#6f685c] hover:text-[#302c25]'
-            }`}
-          >
-            聊天沉淀 &amp; 每日日报 ({vault?.reports.length ?? 0})
-          </button>
-        </div>
+    <div className="library scene-page" data-reading={reading && (subTab === 'oa' ? !!selected : !!activeReport && vaultView === 'reports')}>
+      <header className="page-heading">
+        <h1>{subTab === 'oa' ? '公众号阅读' : '微信日报'}</h1>
+        <span>{subTab === 'oa' ? articles.length + ' 篇收藏' : (vault?.reports.length ?? 0) + ' 份归档'}</span>
+        <button title="刷新" onClick={() => { setStatusMsg(''); setVaultMsg(''); void (subTab === 'oa' ? loadList() : loadVault()); }}><RefreshCw size={15}/></button>
+        {subTab === 'vault' && vault?.installed && <>
+          <div className="view-tabs">
+            <button aria-pressed={vaultView === 'reports'} onClick={() => setVaultView('reports')}>群聊日报</button>
+            <button aria-pressed={vaultView === 'tools'} onClick={() => { setReading(false); setVaultView('tools'); }}>工具榜</button>
+          </div>
+          <button className="sync-options" onClick={() => { setReading(false); setShowSync(!showSync); }} aria-expanded={showSync}><Settings2 size={15}/>同步详情</button>
+        </>}
+        {((subTab === 'oa' && selected) || (subTab === 'vault' && activeReport && vaultView === 'reports')) &&
+          <button className="read-focus" onClick={() => setReading(!reading)}>{reading ? '显示列表' : '专注阅读'}</button>}
       </header>
 
       {/* ═══════════════════════════════════════════════════════════
@@ -619,7 +620,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="粘贴公众号文章链接（https://mp.weixin.qq.com/s/...），或输入关键词搜索（灵动岛/深度提问搜到的也会自动入库）…"
+              placeholder="输入文章关键词，或粘贴公众号链接…"
               className="flex-1 min-w-[200px] rounded-xl border border-[#e5dfd5] bg-white px-3.5 py-2 text-xs text-[#302c25] outline-none focus:border-[#ff9955]"
             />
             <div className="flex items-center gap-2 shrink-0">
@@ -630,7 +631,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                 className="px-3.5 py-2 rounded-xl bg-[#302c25] hover:bg-[#453f35] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 {searching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-                搜公众号文章
+                搜索文章
               </button>
               <button
                 type="button"
@@ -643,7 +644,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                 ) : (
                   <Download className="w-3.5 h-3.5" />
                 )}
-                抓原文入库
+                收藏原文
               </button>
             </div>
           </form>
@@ -716,8 +717,8 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
             </div>
           )}
 
-          <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-3.5 min-h-0">
-            <div className="md:col-span-4 min-w-0 rounded-xl border border-[#eee8dc] bg-white p-3 flex flex-col gap-2.5 min-h-0 shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
+          <div className="reading-split">
+            <div className="reading-index md:col-span-4 min-w-0 rounded-xl border border-[#eee8dc] bg-white p-3 flex flex-col gap-2.5 min-h-0 shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
               <input
                 type="text"
                 value={filterText}
@@ -727,10 +728,10 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
               />
 
               <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
-                {filteredArticles.length === 0 ? (
+                {listLoading ? <p className="loading-line" role="status">正在读取收藏…</p> : filteredArticles.length === 0 ? (
                   <div className="py-12 text-center text-xs text-[#969081] space-y-1">
-                    <div>还没有抓取过公众号文章</div>
-                    <div className="text-[11px]">贴一条微信链接，或在灵动岛/深度提问里搜公众号都会自动入库</div>
+                    <div>{filterText ? '没有匹配的文章' : statusMsg.startsWith('文章列表读取失败') ? '暂时无法读取收藏' : '还没有收藏的文章'}</div>
+                    <div className="text-[11px]">试试搜索文章，或粘贴链接收藏原文。</div>
                   </div>
                 ) : (
                   filteredArticles.map((art) => {
@@ -738,7 +739,9 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                     return (
                       <div
                         key={art.id}
-                        onClick={() => void openArticle(art.id)}
+                        data-current={isSel} role="button" tabIndex={0}
+                      onKeyDown={e => { if(e.key === 'Enter') void openArticle(art.id); }}
+                      onClick={() => void openArticle(art.id)}
                         className={`rounded-xl border p-3 space-y-1.5 cursor-pointer transition-colors ${
                           isSel
                             ? 'border-[#f2d0b1] bg-[#fffaf2]'
@@ -771,7 +774,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
               </div>
             </div>
 
-            <div className="md:col-span-8 min-w-0 rounded-xl border border-[#eee8dc] bg-white p-4 flex flex-col min-h-0 overflow-hidden shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
+            <div className="reading-sheet md:col-span-8 min-w-0 rounded-xl border border-[#eee8dc] bg-white p-4 flex flex-col min-h-0 overflow-hidden shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
               {loadingArticle ? (
                 <div className="flex-1 flex items-center justify-center text-xs text-[#6f685c] gap-2">
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -779,12 +782,15 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                 </div>
               ) : !selected ? (
                 <div className="flex-1 flex flex-col items-center justify-center text-center text-xs text-[#969081] gap-2">
-                  <div className="text-sm font-semibold text-[#6f685c]">公众号纯净阅读器</div>
-                  <div>完整正文永久保存在本地 Markdown 库；点「存摘要入 LBM」只写 30 秒摘要，绝不撑爆记忆库</div>
+                  <FileText size={30} className="text-[var(--accent)] mb-2" />
+                  <div className="text-base font-semibold text-[var(--ink)]">
+                    {listLoading ? '正在整理文章…' : articles.length ? '从左侧选择文章' : '搜索公众号文章，或粘贴链接收藏'}
+                  </div>
+                  <div>正文保存在本机。你可以单独把摘要存入记忆库。</div>
                 </div>
               ) : (
-                <div className="flex-1 flex flex-col min-h-0 gap-3 min-w-0">
-                  <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#eee8dc] shrink-0 min-w-0">
+                <div key={selected.id} className="reader-page">
+                  <div className="reader-heading flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#eee8dc] shrink-0 min-w-0">
                     <div className="min-w-0 flex-1">
                       <h2 className="text-[15px] font-bold text-[#302c25] leading-snug break-words">{selected.title}</h2>
                       <div className="text-[11px] text-[#6f685c] mt-1 flex flex-wrap items-center gap-2">
@@ -793,7 +799,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                         <span>· {selected.charCount} 字</span>
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <div className="article-tools flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         disabled={reformattingId === selected.id}
@@ -886,7 +892,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                     {selected.digest && (
                       <div className="rounded-xl bg-[#fffaf2] border-l-[3px] border-[#ff9955] px-3.5 py-2.5">
                         <div className="text-[11.5px] font-bold text-[#d97630] mb-1">
-                          AI 30 秒速读要点（仅此摘要同步 LBM）
+                          30 秒速读
                         </div>
                         <RichResultView answer={selected.digest} />
                       </div>
@@ -904,21 +910,23 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
           SUB-TAB 2: 聊天沉淀 & 每日日报 (方案 A 图片 WebP + 合并转发标准化)
       ═══════════════════════════════════════════════════════════ */}
       {subTab === 'vault' && (
-        <div className="flex-1 flex flex-col min-h-0 gap-3 overflow-hidden">
-          {!vault?.installed ? (
+        <div className="vault-stack flex-1 flex flex-col min-h-0 gap-3 overflow-y-auto">
+          {!vault && vaultLoading ? <p className="loading-line" role="status">正在读取本机日报…</p>
+          : !vault && vaultMsg ? <p className="loading-line read-error" role="alert">{vaultMsg} <button onClick={() => void loadVault()}>重试</button></p>
+          : !vault?.installed ? (
             <div className="rounded-xl border border-[#eee8dc] bg-white p-6 text-center space-y-2 text-xs text-[#6f685c]">
               <div className="text-sm font-bold text-[#302c25]">本机未检测到独立微信同步桥（可选挂载）</div>
               <div>
-                为保持小葫芦轻量干净与零杀软风控，微信本地数据库解析放在独立的 <span className="font-mono">wechat-lbm-bridge</span> 目录中。装好后这里会自动亮起一键同步与微信日报。
+                本机聊天同步依赖独立的 <span className="font-mono">wechat-lbm-bridge</span> 。安装后刷新，可同步聊天并生成分群日报。
               </div>
             </div>
           ) : (
             <>
               {/* Control Bar */}
-              <div className="rounded-xl border border-[#eee8dc] bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0 min-w-0 shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
-                <div className="space-y-1 min-w-0 flex-1">
+              <div className="sync-bar rounded-xl border border-[#eee8dc] bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0 min-w-0 shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
+                <div className="sync-meta space-y-1 min-w-0 flex-1" data-expanded={showSync}>
                   <div className="flex items-center gap-2 flex-wrap text-xs">
-                    <span className="font-bold text-[#302c25]">独立微信标准化同步桥</span>
+                    <span className="font-bold text-[#302c25]">本机微信</span>
                     {!vault.config?.sourceId?.trim() ? (
                       <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-medium">
                         ○ 未绑定微信账号（请先配置 sourceId）
@@ -985,7 +993,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                       ? '写日报中…'
                       : selectedTargetChats.length > 0
                         ? `生成指定群日报 (${selectedTargetChats.length})`
-                        : '一键生成今日微信日报'}
+                        : '生成今日日报'}
                   </button>
                 </div>
               </div>
@@ -1071,7 +1079,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
 
               {/* Visual Allowlist & Strategy A Config Drawer */}
               {showVaultConfig && (
-                <div className="rounded-xl border border-[#f2d0b1] bg-[#fffaf2] p-4 space-y-3 text-xs shrink-0 min-w-0">
+                <div className="sync-config rounded-xl border border-[#f2d0b1] bg-[#fffaf2] p-4 space-y-3 text-xs shrink-0 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-[#d97630]">微信同步白名单 &amp; 方案 A 图片防膨胀配置</span>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1257,35 +1265,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                 </div>
               )}
 
-              {/* Sub-view switcher: 群聊日报 & 归档 | 工具与平台榜 (qianshuixia.org style) */}
-              <div className="flex items-center justify-between gap-2 shrink-0 flex-wrap">
-                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#f4efe6] border border-[#e8e3d8]">
-                  <button
-                    type="button"
-                    onClick={() => setVaultView('reports')}
-                    className={`px-3 py-1 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      vaultView === 'reports'
-                        ? 'bg-white text-[#302c25] shadow-xs font-semibold'
-                        : 'text-[#6f685c] hover:text-[#302c25]'
-                    }`}
-                  >
-                    <FileText className="w-3.5 h-3.5 text-[#ff9955]" />
-                    群聊日报 &amp; 归档 ({vault.reports.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setVaultView('tools')}
-                    className={`px-3 py-1 rounded-lg text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      vaultView === 'tools'
-                        ? 'bg-white text-[#302c25] shadow-xs font-semibold'
-                        : 'text-[#6f685c] hover:text-[#302c25]'
-                    }`}
-                  >
-                    <Wrench className="w-3.5 h-3.5 text-[#ff9955]" />
-                    工具与平台榜 ({vault.tools?.items?.length ?? 0})
-                  </button>
-                </div>
-
+              <div className="tool-actions flex justify-end shrink-0">
                 {vaultView === 'tools' && (
                   <div className="flex items-center gap-1.5">
                     <button
@@ -1409,12 +1389,12 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                 })()
               ) : (
               /* Master-Detail: Left (Per-Group Reports + Full Today Sessions) | Right (Single-Group Report Viewer) */
-              <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-3.5 min-h-0">
-                <div className="md:col-span-4 min-w-0 rounded-xl border border-[#eee8dc] bg-white p-3 flex flex-col gap-3 min-h-0 overflow-y-auto shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
+              <div className="reading-split">
+                <div className="reading-index md:col-span-4 min-w-0 rounded-xl border border-[#eee8dc] bg-white p-3 flex flex-col gap-3 min-h-0 overflow-y-auto shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-[11px] font-bold text-[#6f685c]">
-                        历史群聊日报归档（1 群 1 份 · {vault.reports.length}）
+                        日报归档 · {vault.reports.length}
                       </div>
                     </div>
                     {(() => {
@@ -1472,7 +1452,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                       return (
                         <>
                           {groupEntries.length > 1 && (
-                            <div className="flex items-center gap-1 flex-wrap pb-1">
+                            <div className="group-filter flex items-center gap-1 flex-wrap pb-1">
                               {([['全部', '全部'], ...groupEntries] as Array<[string, string]>).map(([key, label]) => (
                                 <button
                                   key={key}
@@ -1495,6 +1475,8 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                             shownReports.map((rep) => (
                               <div
                                 key={rep.id}
+                                data-current={activeReport?.id === rep.id} role="button" tabIndex={0}
+                                onKeyDown={e => { if(e.key === 'Enter' && e.target === e.currentTarget) setActiveReport(rep); }}
                                 onClick={() => setActiveReport(rep)}
                                 className={`rounded-xl border px-3 py-2 cursor-pointer flex items-center justify-between gap-2 text-xs ${
                                   activeReport?.id === rep.id
@@ -1513,7 +1495,7 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                                     className="text-[10px] text-[#969081] mt-0.5 truncate"
                                     title={rep.lbmArchiveError}
                                   >
-                                    {rep.sourceSummary || `${rep.eventsCount} 条消息`}{' '}
+                                    {`${rep.eventsCount} 条消息`}{' '}
                                     {reportArchiveSuffix(rep, 'list')}
                                   </div>
                                 </div>
@@ -1655,22 +1637,22 @@ export function WechatPanel({ onCountChange }: { onCountChange?: (count: number)
                   </div>
                 </div>
 
-                <div className="md:col-span-8 min-w-0 rounded-xl border border-[#eee8dc] bg-white p-4 flex flex-col min-h-0 overflow-hidden shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
+                <div className="reading-sheet md:col-span-8 min-w-0 rounded-xl border border-[#eee8dc] bg-white p-4 flex flex-col min-h-0 overflow-hidden shadow-[0_1px_2px_rgba(16,20,30,0.03)]">
                   {!activeReport ? (
                     <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 text-xs text-[#969081]">
                       <FileText className="w-9 h-9 text-[#ff9955]/60" />
-                      <div className="text-sm font-semibold text-[#6f685c]">单群深度日报阅读台</div>
+                      <div className="text-sm font-semibold text-[#6f685c]">{vault.reports.length ? '选择一份日报' : '生成第一份群聊日报'}</div>
                       <div className="max-w-md leading-relaxed">
-                        先点「沉淀聊天记录」全量沉淀今日单聊与群聊进 LBM，再点「一键生成今日微信日报」（或在左侧单个群点「生成此群日报 →」），每个群生成独立日报，互不混编。
+                        同步聊天后，勾选左侧的群聊。每个群会单独生成一份日报。
                       </div>
                     </div>
                   ) : (
-                    <div className="flex-1 flex flex-col min-h-0 gap-3 min-w-0">
-                      <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-[#eee8dc] shrink-0 min-w-0">
+                    <div key={activeReport.id} className="reader-page">
+                      <div className="reader-heading flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-[#eee8dc] shrink-0 min-w-0">
                         <div className="min-w-0 flex-1 space-y-1">
-                          <div className="text-[15px] font-bold text-[#302c25] break-words">{activeReport.title}</div>
+                          <h2>{activeReport.chatName || activeReport.title}</h2>
                           <div className="text-[11px] text-[#6f685c]" title={activeReport.lbmArchiveError}>
-                            {activeReport.sourceSummary || `基于 ${activeReport.eventsCount} 条真实素材`}{' '}
+                            {activeReport.date}　{!activeReport.stats && (activeReport.sourceSummary || `${activeReport.eventsCount} 条消息`)}{' '}
                             {reportArchiveSuffix(activeReport, 'detail')}
                           </div>
                           {activeReport.stats && (
