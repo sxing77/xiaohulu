@@ -31,6 +31,43 @@ const parse = hits => api.parseSearchHits(JSON.stringify({hits}));
 const ids = (question, rows) => api.selectRecall(api.planRecall(question),parse(rows),6).map(h => h.refId);
 const cfg = {autoRecall:true,autoRecallLimit:4};
 
+test('项目查询先按稳定 ID 和旧中文标签检索，不要求正文包含名称',async()=>{
+  const calls=[];
+  const cli=isolated(args=>{
+    calls.push(args);
+    const project=args[args.indexOf('--project')+1];
+    return JSON.stringify({hits:project==='xiaohulu' ? [
+      row('wrong','小葫芦交给甲负责',{project:'xiaohulu-next'}),
+      row('active','日常开发交给乙负责',{project,source:'user',decision_state:'active'}),
+      row('mixed','交给丙负责',{project,tags:['project:unrelated']}),
+    ] : [row('old','用户更喜欢低饱和配色',{tags:'project:小葫芦,design',source_type:'note',source:'note'})]});
+  });
+  assert.equal(cli.planRecall('小葫芦交给谁了？').subject,'xiaohulu');
+  assert.deepEqual((await cli.recallForQuestion('小葫芦交给谁了？',3)).map(h=>h.refId),['active']);
+  assert.deepEqual(calls.map(args=>args.slice(-2)),[['--project','xiaohulu'],['--project','小葫芦']]);
+  assert.deepEqual((await cli.recallForQuestion('XIAOHULU 的设计我更喜欢哪版？',3)).map(h=>h.refId),['old']);
+  assert.deepEqual(api.parseSearchHits('{"total_hits":0,"hits":null}'),[]);
+});
+
+test('不支持 --project 时按标签兼容，不把旧决策误标为已核实',async()=>{
+  const calls=[];
+  const cli=isolated(args=>{
+    calls.push(args);
+    if(args.includes('--project')) throw Error('flag provided but not defined: -project');
+    if(args.includes('-tag')) return JSON.stringify({hits:null,total_hits:0});
+    return JSON.stringify({hits:[
+      row('legacy','小葫芦交给园丁负责'),
+      row('other','小葫芦交给邻居负责',{tags:'project:another'}),
+      row('archive','[小葫芦问答] 另一个项目交给同事负责'),
+    ]});
+  });
+  const hits=await cli.recallForQuestion('xiaohulu 谁负责？',3);
+  assert.deepEqual(hits.map(h=>h.refId),['legacy']);
+  assert.equal(hits[0].decisionState,'legacy');
+  assert.ok(calls.some(args=>args.includes('project:xiaohulu')));
+  assert.ok(calls.some(args=>args.includes('project:小葫芦')));
+});
+
 test('采用 JSON hits 排序，忽略日期簇，合并重复原文', async () => {
   const calls = [];
   const cli = isolated(args => {

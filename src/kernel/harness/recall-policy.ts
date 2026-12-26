@@ -1,4 +1,4 @@
-import { rankedSearch, type LbmSearchHit } from '../lbm.js';
+import { mentionsProject, projectId, projectLabels, projectSearch, rankedSearch, untaggedProjectSearch, type LbmSearchHit } from '../lbm.js';
 
 type Mode = 'live' | 'assignment' | 'preference' | 'history' | 'general';
 const volatile = /天气|气温|多少度|几度|带伞|下雪|下雨|降雨|空气质量|预报|新闻|要闻|热搜|行情|金价|股价|汇率|路况|实时|weather|forecast|news/i;
@@ -36,13 +36,13 @@ export function planRecall(raw: string) {
   const suffix = bare.match(/^(?:谁|哪位)(?:在|来|继续|负责|接手|维护|跟进|开发|做|管|推进|牵头|接管|的|了|这个|项目|着|主要|同事|\s)+(.+?)(?:这个项目|项目|的|[吗呢呀了？?。]|$)/)?.[1];
   const object = bare.match(/^(?:更|最|比较)?(?:喜欢|偏爱|中意|偏好|选中)(.{2,36}?)(?:的|项目|哪|[？?。]|$)/)?.[1];
   const candidate = (quoted || suffix || object || prefix.split('的')[0]!).replace(/(?:这个|这款|这项|是|的|交|应该|还|又|继续|请问|相关|目前|比较|上次|当时|让|给)$/g, '').trim();
-  const subject = (mode === 'assignment' || mode === 'preference') && candidate.length >= 2 &&
+  const subject = (mode === 'assignment' || mode === 'preference' || projectLabels(candidate).length > 1) && candidate.length >= 2 &&
     candidate.length <= 36 && !ignore.test(candidate) && !/^(?:哪|什么|谁|帮|以前|我|给|还记得|更|你|之前|上次)/.test(candidate) ? candidate : '';
   // Segmentation can split short domain terms into single characters.
   const role = !suffix && bare.match(/谁(?:在|来|继续)?(?:负责|维护|跟进|接手|做)([\p{L}\d-]{2,12}?)(?:这块|这部分|工作|任务|呢|了|[？?。]|$)/u)?.[1];
   const focus = words(q).filter(t => !subject || !clean(subject).includes(clean(t)));
   if (role && !ignore.test(role) && !obligation.test(role) && !focus.includes(role)) focus.push(role);
-  return { q, mode, subject, focus, design: design.test(q), history };
+  return { q, mode, subject: projectId(subject), focus, design: design.test(q), history };
 }
 
 export function sourceLabel(h: LbmSearchHit): string {
@@ -64,7 +64,7 @@ export function selectRecall(plan: ReturnType<typeof planRecall>, hits: LbmSearc
   const valid: Array<{hit: LbmSearchHit; priority: number; key: string}> = [];
   for (const h of hits) {
     const full = h.snippet + ' ' + (h.preview || '');
-    if (scoped && h.project && clean(h.project) !== clean(subject)) continue;
+    if (subject && h.project && projectId(h.project) !== projectId(subject)) continue;
     if (scoped && h.origin && !['user','human'].includes(h.origin) &&
         !(h.origin === 'unknown' && h.decisionState === 'legacy')) continue;
     if (scoped && h.category && h.category !== (mode === 'assignment' ? 'decision' : 'preference')) continue;
@@ -73,14 +73,13 @@ export function selectRecall(plan: ReturnType<typeof planRecall>, hits: LbmSearc
     if (hidden(h.refId) || !key ||
         h.drawer.startsWith('stash') || /assistant|model|system|tool|agent|助手|模型|^ai$/i.test(h.speaker || '') ||
         /^(?:assistant|model|tool|system|agent|stash)$/i.test(h.type || '')) continue;
-    if (subject && !h.project && !body.includes(clean(subject))) continue;
-    if (subject && !h.project && /^[a-zA-Z0-9_-]+$/.test(subject) &&
-        !new RegExp('(?:^|[^a-z0-9_-])' + subject + '(?![a-z0-9_-])','i').test(full)) continue;
+    if (subject && !h.project && !mentionsProject(full, subject)) continue;
     const matches = focus.filter(t => body.includes(clean(t)));
     if (scoped &&
         (/(?:模型|助手|assistant|AI)(?:回复|说|建议|推荐|认为|提议|[:：])/i.test(full) ||
         /尚未确认|未确认|没有确认|未决定|尚未决定|待确认|建议|提议|暂定|可以考虑/.test(full))) continue;
-    const approved = h.type === 'decision' || (h.type === 'note' && approval.test(full)) ||
+    const personalNote = h.type === 'note' || (h.type === 'doc' && h.drawer === 'notes/doc' && /用户/.test(full));
+    const approved = h.type === 'decision' || (personalNote && approval.test(full)) ||
       (h.speaker === 'user' && !/[?？]|建议|要不要|能否/.test(full) && obligation.test(full));
     const recommendation = suggestion.test(full) && !approval.test(full);
     if (/供参考|假设|也许|可以让/.test(full) && mode === 'assignment') continue;
@@ -92,11 +91,11 @@ export function selectRecall(plan: ReturnType<typeof planRecall>, hits: LbmSearc
       priority = h.type === 'decision' ? 2 : 1;
     } else if (mode === 'preference') {
       if (!subject || /[？?]/.test(h.snippet) || !prefEvidence.test(full) || (plan.design && !design.test(full)) ||
-          !(h.type === 'note' || h.type === 'decision' || h.speaker === 'user')) continue;
+          !(personalNote || h.type === 'decision' || h.speaker === 'user')) continue;
       if (recommendation && !/觉得|喜欢|偏好/.test(full)) continue;
       priority = /更符合|更喜欢|更好|更满意|偏爱|更合适|最喜欢|选定了/.test(full) ? 2 : 1;
     } else {
-      if (!focus.length || matches.length < Math.max(1, Math.ceil(focus.length * .55))) continue;
+      if (focus.length ? matches.length < Math.ceil(focus.length * .55) : !subject) continue;
       if (volatile.test(full) && !plan.history && !/天气|新闻|行情/.test(q)) continue;
       if (volatile.test(q) && !volatile.test(full)) continue;
       if (/天气|下雨|气温|降雨|带伞|下雪/.test(q) && !/天气|雨|气温|预报|雪|°C|℃/.test(full)) continue;
@@ -126,6 +125,15 @@ export async function recallForQuestion(raw: string, limit: number, hidden?: (id
   if (plan.mode === 'live') return [];
   const query = plan.subject || plan.focus.join(' OR ');
   if (!query || ((plan.mode === 'assignment' || plan.mode === 'preference') && !plan.subject)) return [];
-  const candidates = await rankedSearch(query, Math.max(24, limit * 5));
-  return selectRecall(plan, candidates, limit, hidden);
+  const depth = Math.max(24, limit * 5);
+  if (plan.subject) {
+    const scoped = await projectSearch(plan.subject, depth);
+    const matches = selectRecall(plan, scoped, limit, hidden);
+    if (matches.length) return matches;
+    // Pre-project notes may have only a name in their text. Do not admit
+    // another project's records, even when they mention this one.
+    const older = await untaggedProjectSearch(plan.subject, depth);
+    return selectRecall(plan, older, limit, hidden);
+  }
+  return selectRecall(plan, await rankedSearch(query, depth), limit, hidden);
 }

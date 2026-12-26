@@ -52,6 +52,28 @@ export interface LbmStatus {
   summary: string;
 }
 
+/** Search uses exact labels. Keep the stable id first, including for the Chinese UI. */
+export function projectLabels(name: string): string[] {
+  const label = name.normalize('NFKC').trim();
+  return /^(?:小葫芦|xiaohulu)$/i.test(label) ? ['xiaohulu', '小葫芦'] : [label];
+}
+
+export function projectId(name: string): string {
+  return projectLabels(name)[0]!;
+}
+
+export function mentionsProject(text: string, name: string): boolean {
+  // The archive header describes the client, not the subject of the conversation.
+  const body = text.normalize('NFKC').replace(/\[?小葫芦问答(?:\s*·\s*公众号|\(公众号\))?\]?/g, '');
+  return projectLabels(name).some(label => {
+    if (!label) return false;
+    if (/^[a-zA-Z0-9_-]+$/.test(label)) {
+      return new RegExp('(?:^|[^a-z0-9_-])' + label + '(?![a-z0-9_-])', 'i').test(body);
+    }
+    return body.toLowerCase().includes(label.toLowerCase());
+  });
+}
+
 async function runLbm(args: string[], timeoutMs = 8000): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   try {
     const { stdout, stderr } = await execFileAsync(resolveLbmBin(), args, {
@@ -141,11 +163,13 @@ function extractRefId(stdout: string): string | null {
   try {
     const parsed = JSON.parse(trimmed) as {
       ref_id?: string;
+      first_ref?: string;
       refId?: string;
       id?: string;
       records?: Array<{ ref_id?: string }>;
     };
     if (typeof parsed?.ref_id === 'string' && parsed.ref_id) return parsed.ref_id;
+    if (typeof parsed?.first_ref === 'string' && parsed.first_ref) return parsed.first_ref;
     if (typeof parsed?.refId === 'string' && parsed.refId) return parsed.refId;
     if (typeof parsed?.id === 'string' && parsed.id) return parsed.id;
     const first = parsed?.records?.[0]?.ref_id;
@@ -251,7 +275,11 @@ function parseLbmSearchStdout(stdout: string): LbmSearchHit[] {
 /** Preserve the CLI's relevance order. Clusters are for presentation only. */
 export function parseSearchHits(stdout: string): LbmSearchHit[] | null {
   let rows: unknown;
-  try { rows = JSON.parse(stdout)?.hits; } catch { return null; }
+  try {
+    const result = JSON.parse(stdout);
+    if (result?.hits === null && result.total_hits === 0) return [];
+    rows = result?.hits;
+  } catch { return null; }
   if (!Array.isArray(rows)) return null;
   const out: LbmSearchHit[] = [];
   for (const row of rows) {
@@ -268,11 +296,20 @@ export function parseSearchHits(stdout: string): LbmSearchHit[] | null {
         row.superseded_at || row.revoked_at || row.invalidated_at || row.is_current === false) continue;
     const date = new Date(Number(row.ts) * 1000);
     const type = String(row.source_type || row.kind || '');
+    // 0.5.1 only exposes the tags. Never accept conflicting project metadata.
+    const projects = new Set<string>();
+    if (row.project) projects.add(projectId(String(row.project)));
+    for (const raw of String(row.tags ?? '').split(',')) {
+      const tag = raw.trim();
+      if (tag.startsWith('project:')) projects.add(projectId(tag.slice(8)));
+    }
+    if (projects.size > 1 || projects.has('')) continue;
     const snippet = String(row.summary || row.preview || '').trim();
     if (!snippet) continue;
     out.push({
-      project: String(row.project || ''), category: String(row.category || ''), decisionState,
-      origin: String(row.source || '').toLowerCase(),
+      project: projects.values().next().value ?? '', category: String(row.category || ''), decisionState,
+      // For ordinary records 0.6 reports the container type, not an author.
+      origin: row.source === type && type !== 'decision' ? '' : String(row.source || '').toLowerCase(),
       refId: row.ref_id, drawer: [row.namespace, type].filter(Boolean).join('/'),
       type, speaker: String(row.speakers || row.speaker || row.role || row.agent || '').toLowerCase(),
       snippet, preview: String(row.preview ?? ''), source: String(row.source_path || row.session_id || ''),
@@ -282,11 +319,19 @@ export function parseSearchHits(stdout: string): LbmSearchHit[] | null {
   return out;
 }
 
-export async function rankedSearch(query: string, limit: number, type?: string): Promise<LbmSearchHit[]> {
+export async function rankedSearch(query: string, limit: number, type?: string, project?: string): Promise<LbmSearchHit[]> {
   const q = sanitizeFtsQuery(query);
-  if (!q) return [];
-  const args = ['-limit', String(limit), ...(type ? ['-type', type] : []), q];
+  if (!q && !project) return [];
+  const args = ['-limit', String(limit), ...(type ? ['-type', type] : []),
+    ...(project ? ['--project', project] : []), ...(q ? [q] : [])];
   const res = await runLbm(['search', '-json', ...args]);
+  if (project && !res.ok && /(?:unknown flag|flag provided but not defined|unrecognized option).*?-project\b/i.test(res.stderr)) {
+    // 0.5.1 supports exact tag filtering but cannot resolve ledger state.
+    const tagArgs = args.map((arg, i) => arg === '--project' ? '-tag' :
+      args[i-1] === '--project' ? 'project:' + project : arg);
+    const old = await runLbm(['search', '-json', ...tagArgs]);
+    return old.ok ? parseSearchHits(old.stdout) ?? [] : [];
+  }
   if (res.ok) {
     const hits = parseSearchHits(res.stdout);
     if (hits) return hits;
@@ -297,7 +342,34 @@ export async function rankedSearch(query: string, limit: number, type?: string):
   return legacy.ok ? parseLbmSearchStdout(legacy.stdout) : [];
 }
 
+export async function projectSearch(name: string, limit: number): Promise<LbmSearchHit[]> {
+  const labels = projectLabels(name);
+  if (!labels[0] || /[,\r\n]/.test(name)) return [];
+  const results = await Promise.all(labels.map(label => rankedSearch('', limit, undefined, label)));
+  const seen = new Set<string>();
+  return results.flat().filter(h => {
+    if (h.project ? h.project !== labels[0] : !mentionsProject(h.snippet + ' ' + (h.preview || ''), name)) return false;
+    if (seen.has(h.refId)) return false;
+    seen.add(h.refId);
+    if (h.type === 'decision' && !h.decisionState && h.project) h.decisionState = 'legacy';
+    return true;
+  });
+}
+
+/** Only use explicitly named, unlabelled records for older vaults. */
+export async function untaggedProjectSearch(name: string, limit: number): Promise<LbmSearchHit[]> {
+  const rows = await rankedSearch(projectLabels(name).join(' OR '), limit);
+  return rows.filter(h => !h.project && mentionsProject(h.snippet + ' ' + (h.preview || ''), name))
+    .map(h => h.type === 'decision' && !h.decisionState ? {...h, decisionState:'legacy'} : h);
+}
+
 export async function lbmSearch(query: string, limit = 10): Promise<LbmSearchHit[]> {
+  if (projectLabels(query).length > 1) {
+    const scoped = await projectSearch(query, limit);
+    const older = scoped.length < limit ? await untaggedProjectSearch(query, limit) : [];
+    const seen = new Set(scoped.map(h => h.refId));
+    return [...scoped, ...older.filter(h => !seen.has(h.refId))].slice(0, limit);
+  }
   const hits = await rankedSearch(query, limit);
   if (hits.length) return hits;
   const fallback = buildFallbackOrQuery(query);
@@ -342,14 +414,14 @@ export async function lbmIngestNote(
   if (trimmed.length > 3500) {
     const rec: Record<string, unknown> = {
       content: trimmed,
-      type: ns === 'chat' ? 'chat' : 'note',
-      session: opts?.session ?? 'xiaohulu',
+      source_type: ns === 'chat' ? 'chat' : 'note',
+      session_id: opts?.session ?? 'xiaohulu',
+      tags: (opts?.tag ?? '').split(',').map(tag => tag.trim()).filter(Boolean),
       summary: opts?.summary ?? trimmed.slice(0, 120).replace(/\s+/g, ' '),
       ts: Math.floor(Date.now() / 1000),
     };
     const args = ['ingest', '--jsonl', '-', '--redact', '--json'];
     if (ns) args.push('--ns', ns);
-    if (opts?.tag) args.push('--tag', opts.tag);
     const res = await runLbmWithStdin(args, JSON.stringify(rec) + '\n', 8000);
     return { ok: res.ok, refId: extractRefId(res.stdout), output: (res.stdout || res.stderr).trim() };
   }
